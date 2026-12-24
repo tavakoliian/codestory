@@ -405,14 +405,25 @@ Trace this execution step by step with complete variable states, call stack fram
         .filter(Boolean)
     );
 
+    const buildGenerationConfig = (modelId: string): { thinking_level?: 'minimal' | 'low' } | undefined => {
+      const lower = modelId.toLowerCase();
+      if (lower === 'gemini-helium' || lower === 'gemini-4-helium') {
+        return { thinking_level: 'minimal' };
+      }
+      if (lower.includes('flash-lite')) {
+        return undefined;
+      }
+      return undefined;
+    };
+
+    const generationConfig = buildGenerationConfig(selectedModel);
+
     if (!wantsStream) {
       const interaction = await ai.interactions.create({
         model: selectedModel,
         input: prompt,
         system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'medium',
-        },
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -439,9 +450,13 @@ Trace this execution step by step with complete variable states, call stack fram
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    // IMPORTANT: In Node.js 18+/22+, `req.on('close')` fires immediately once the POST body
+    // finishes parsing. Only `res.on('close')` with `!res.writableEnded` detects true client abort.
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
     });
 
     const emit = (payload: Record<string, unknown>) => {
@@ -449,117 +464,143 @@ Trace this execution step by step with complete variable states, call stack fram
       res.write(`${JSON.stringify(payload)}\n`);
     };
 
+    const startedAt = Date.now();
+    let hasStreamedText = false;
+
     emit({
       type: 'stage',
       stage: 'calling_model',
       progress: 18,
       model: selectedModel,
+      elapsedSeconds: 0,
     });
 
-    const stream = await ai.interactions.create({
-      model: selectedModel,
-      input: prompt,
-      system_instruction: systemInstruction,
-      generation_config: {
-        thinking_level: 'medium',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-      stream: true,
-      store: false,
-    });
+    // Keep-alive heartbeat so proxies stay open and the UI confirms the server is actively waiting
+    const heartbeatTimer = setInterval(() => {
+      if (clientClosed || res.writableEnded || hasStreamedText) return;
+      emit({
+        type: 'heartbeat',
+        stage: 'calling_model',
+        elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000),
+        model: selectedModel,
+      });
+    }, 2500);
 
-    let rawText = '';
-    let lastEmitAt = 0;
-    let lastReportedFn: string | null = null;
-    const discoveredOrder: string[] = [];
-    const discoveredSet = new Set<string>();
-    const estimatedTargetChars = Math.max(6000, Math.min(28000, collectedFunctions.length * 1900));
+    try {
+      const stream = await ai.interactions.create({
+        model: selectedModel,
+        input: prompt,
+        system_instruction: systemInstruction,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        stream: true,
+        store: false,
+      });
 
-    for await (const event of stream) {
-      if (clientClosed) break;
-      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-        rawText += event.delta.text;
+      let rawText = '';
+      let lastEmitAt = 0;
+      let lastReportedFn: string | null = null;
+      const discoveredOrder: string[] = [];
+      const discoveredSet = new Set<string>();
+      const estimatedTargetChars = Math.max(4000, Math.min(28000, collectedFunctions.length * 1800));
 
-        const now = Date.now();
-        if (now - lastEmitAt >= 180) {
-          lastEmitAt = now;
-
-          // Scan real streamed JSON for function names and generated step count
-          const fnMatches = rawText.matchAll(/"functionName"\s*:\s*"([^"]+)"/g);
-          for (const m of fnMatches) {
-            const candidate = m[1];
-            if (knownNames.has(candidate) && !discoveredSet.has(candidate)) {
-              discoveredSet.add(candidate);
-              discoveredOrder.push(candidate);
-            }
-            if (knownNames.has(candidate)) {
-              lastReportedFn = candidate;
-            }
+      const emitGeneratingProgress = () => {
+        const fnMatches = rawText.matchAll(/"functionName"\s*:\s*"([^"]+)"/g);
+        for (const m of fnMatches) {
+          const candidate = m[1];
+          if (knownNames.has(candidate) && !discoveredSet.has(candidate)) {
+            discoveredSet.add(candidate);
+            discoveredOrder.push(candidate);
           }
+          if (knownNames.has(candidate)) {
+            lastReportedFn = candidate;
+          }
+        }
 
-          const stepMatches = rawText.match(/"stepNumber"\s*:/g);
-          const stepsGenerated = stepMatches ? stepMatches.length : 0;
+        const stepMatches = rawText.match(/"stepNumber"\s*:/g);
+        const stepsGenerated = stepMatches ? stepMatches.length : 0;
 
-          const fnCoverage = knownNames.size > 0 ? discoveredSet.size / knownNames.size : 0;
-          const charCoverage = Math.min(1, rawText.length / estimatedTargetChars);
-          const progress = Math.min(
-            93,
-            Math.max(30, Math.round(30 + Math.max(charCoverage * 0.72 + fnCoverage * 0.28, charCoverage) * 63))
-          );
+        const fnCoverage = knownNames.size > 0 ? discoveredSet.size / knownNames.size : 0;
+        const charCoverage = Math.min(1, rawText.length / estimatedTargetChars);
+        const progress = Math.min(
+          94,
+          Math.max(30, Math.round(30 + Math.max(charCoverage * 0.72 + fnCoverage * 0.28, charCoverage) * 64))
+        );
 
-          const completedFunctions =
-            discoveredOrder.length > 1
-              ? discoveredOrder.slice(0, discoveredOrder.length - 1)
-              : [];
+        const completedFunctions =
+          discoveredOrder.length > 1
+            ? discoveredOrder.slice(0, discoveredOrder.length - 1)
+            : [];
 
-          emit({
-            type: 'progress',
-            stage: 'generating',
-            progress,
-            model: selectedModel,
-            charsReceived: rawText.length,
-            stepsGenerated,
-            activeFunction: lastReportedFn || discoveredOrder[discoveredOrder.length - 1] || entryFunction,
-            completedFunctions,
-          });
+        emit({
+          type: 'progress',
+          stage: 'generating',
+          progress,
+          model: selectedModel,
+          elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000),
+          charsReceived: rawText.length,
+          stepsGenerated,
+          activeFunction: lastReportedFn || discoveredOrder[discoveredOrder.length - 1] || entryFunction,
+          completedFunctions,
+        });
+      };
+
+      for await (const event of stream) {
+        if (clientClosed) break;
+
+        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+          hasStreamedText = true;
+          rawText += event.delta.text;
+
+          const now = Date.now();
+          if (now - lastEmitAt >= 150) {
+            lastEmitAt = now;
+            emitGeneratingProgress();
+          }
         }
       }
-    }
 
-    if (clientClosed) {
-      return;
-    }
+      if (clientClosed) {
+        return;
+      }
 
-    const trimmed = rawText.trim();
-    if (!trimmed) {
+      const trimmed = rawText.trim();
+      if (!trimmed) {
+        emit({
+          type: 'error',
+          error: 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.',
+        });
+        res.end();
+        return;
+      }
+
+      // Always flush the latest streamed progress snapshot even if deltas arrived in a fast burst
+      emitGeneratingProgress();
+
       emit({
-        type: 'error',
-        error: 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.',
+        type: 'stage',
+        stage: 'finalizing',
+        progress: 97,
+        model: selectedModel,
+        elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000),
+        charsReceived: trimmed.length,
+        completedFunctions: Array.from(knownNames),
+      });
+
+      const walkthrough = JSON.parse(trimmed);
+      emit({
+        type: 'result',
+        progress: 100,
+        data: walkthrough,
       });
       res.end();
-      return;
+    } finally {
+      clearInterval(heartbeatTimer);
     }
-
-    emit({
-      type: 'stage',
-      stage: 'finalizing',
-      progress: 97,
-      model: selectedModel,
-      charsReceived: trimmed.length,
-      completedFunctions: Array.from(knownNames),
-    });
-
-    const walkthrough = JSON.parse(trimmed);
-    emit({
-      type: 'result',
-      progress: 100,
-      data: walkthrough,
-    });
-    res.end();
   } catch (err) {
     console.error('Explain API error:', err);
     const { status, message } = extractGeminiError(err);

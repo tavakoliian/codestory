@@ -361,18 +361,20 @@ export default function App() {
     t.ttsError,
   ]);
 
-  // Tick elapsed timer and gentle pre-stream creep while model performs initial reasoning
+  // Tick elapsed timer and smooth asymptotic wait curve while model performs initial reasoning
   useEffect(() => {
     if (status !== 'analyzing') return;
     const timer = window.setInterval(() => {
       setAnalysisProgress((prev) => {
         if (!prev) return prev;
         const nextElapsed = prev.elapsedSeconds + 1;
-        // Gently advance only during initial thinking wait so progress stays alive until real stream deltas arrive
+        // Smooth asymptotic curve while waiting for the first streamed token (never freezes at 29%)
+        const easedWaitPercent = Math.min(
+          68,
+          Math.max(prev.percent, Math.round(18 + 50 * (1 - Math.exp(-nextElapsed / 18))))
+        );
         const nextPercent =
-          prev.stage === 'calling_model' && prev.percent < 29
-            ? Math.min(29, prev.percent + 1)
-            : prev.percent;
+          prev.stage === 'calling_model' ? easedWaitPercent : prev.percent;
         return {
           ...prev,
           elapsedSeconds: nextElapsed,
@@ -472,6 +474,7 @@ export default function App() {
               stage?: AnalysisProgressState['stage'];
               progress?: number;
               model?: string;
+              elapsedSeconds?: number;
               charsReceived?: number;
               stepsGenerated?: number;
               activeFunction?: string;
@@ -490,6 +493,19 @@ export default function App() {
             } else if (event.type === 'result' && event.data) {
               finalWalkthrough = event.data;
               setAnalysisProgress((prev) => (prev ? { ...prev, percent: 100, stage: 'finalizing' } : prev));
+            } else if (event.type === 'heartbeat') {
+              setAnalysisProgress((prev) => {
+                if (!prev) return prev;
+                const nextElapsed =
+                  typeof event.elapsedSeconds === 'number'
+                    ? Math.max(prev.elapsedSeconds, event.elapsedSeconds)
+                    : prev.elapsedSeconds;
+                return {
+                  ...prev,
+                  elapsedSeconds: nextElapsed,
+                  stage: prev.stage === 'preparing' ? 'calling_model' : prev.stage,
+                };
+              });
             } else if (event.type === 'stage' || event.type === 'progress') {
               setAnalysisProgress((prev) => {
                 if (!prev) return prev;
@@ -501,6 +517,10 @@ export default function App() {
                       : prev.percent,
                   stage: event.stage || prev.stage,
                   model: event.model || prev.model,
+                  elapsedSeconds:
+                    typeof event.elapsedSeconds === 'number'
+                      ? Math.max(prev.elapsedSeconds, event.elapsedSeconds)
+                      : prev.elapsedSeconds,
                   charsReceived:
                     typeof event.charsReceived === 'number'
                       ? event.charsReceived
