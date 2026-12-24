@@ -8,8 +8,10 @@ export interface Translations {
   uploadFolder: string;
   uploadFiles: string;
   githubImport: string;
-  samples: string;
+  noProjectOpen: string;
   noFilesFound: string;
+  emptyWorkspaceTitle: string;
+  emptyWorkspaceHint: string;
   emptyEditorTitle: string;
   emptyEditorHint: string;
   playFunctionTooltip: (name: string) => string;
@@ -56,7 +58,6 @@ export interface Translations {
   importModalTitle: string;
   importGithubTab: string;
   importLocalTab: string;
-  importSamplesTab: string;
   githubUrlPlaceholder: string;
   githubUrlHint: string;
   importBtn: string;
@@ -65,7 +66,6 @@ export interface Translations {
   localDropHint: string;
   chooseFolderBtn: string;
   chooseFilesBtn: string;
-  loadSampleBtn: string;
   close: string;
   sampleInputModalTitle: (fnName: string) => string;
   sampleInputModalDesc: string;
@@ -89,8 +89,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     uploadFolder: 'پوشه',
     uploadFiles: 'فایل',
     githubImport: 'گیت‌هاب',
-    samples: 'نمونه‌ها',
+    noProjectOpen: 'هنوز پروژه‌ای باز نشده است.',
     noFilesFound: 'فایلی با این نام پیدا نشد.',
+    emptyWorkspaceTitle: 'محیط کاری خالی است',
+    emptyWorkspaceHint:
+      'برای شروع، لینک یک مخزن عمومی گیت‌هاب را وارد کنید یا یک پوشه/فایل کد از کامپیوتر خود آپلود کنید.',
     emptyEditorTitle: 'یک فایل را از پنل چپ باز کنید',
     emptyEditorHint: 'روی هر تابع یا متد که موس ببرید، دکمه Play سبز ظاهر می‌شود.',
     playFunctionTooltip: (name) => `اجرای توضیح صوتی تابع ${name}`,
@@ -138,7 +141,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     importModalTitle: 'ورود پروژه یا مخزن کد',
     importGithubTab: 'لینک گیت‌هاب',
     importLocalTab: 'آپلود محلی',
-    importSamplesTab: 'پروژه‌های نمونه',
     githubUrlPlaceholder: 'https://github.com/owner/repository',
     githubUrlHint: 'لینک یک مخزن عمومی گیت‌هاب را وارد کنید. فایل‌های متنی کد (حداکثر ۳۵ فایل) دریافت می‌شوند.',
     importBtn: 'دریافت مخزن',
@@ -147,7 +149,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     localDropHint: 'پشتیبانی از TS, JS, Python, Go, Rust, Java, C/C++, HTML, CSS, JSON',
     chooseFolderBtn: 'انتخاب پوشه',
     chooseFilesBtn: 'انتخاب فایل‌ها',
-    loadSampleBtn: 'باز کردن پروژه',
     close: 'بستن',
     sampleInputModalTitle: (fnName) => `شروع توضیح تابع ${fnName}`,
     sampleInputModalDesc:
@@ -184,8 +185,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     uploadFolder: 'Folder',
     uploadFiles: 'Files',
     githubImport: 'GitHub',
-    samples: 'Samples',
+    noProjectOpen: 'No project opened yet.',
     noFilesFound: 'No matching files found.',
+    emptyWorkspaceTitle: 'Workspace is empty',
+    emptyWorkspaceHint:
+      'Import a public GitHub repository URL or upload a local folder/files to start exploring your code.',
     emptyEditorTitle: 'Open a file from the explorer',
     emptyEditorHint: 'Hover over any function or method to reveal the green Play button.',
     playFunctionTooltip: (name) => `Explain function ${name} with voice`,
@@ -233,7 +237,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     importModalTitle: 'Open Project or Repository',
     importGithubTab: 'GitHub URL',
     importLocalTab: 'Local Upload',
-    importSamplesTab: 'Sample Projects',
     githubUrlPlaceholder: 'https://github.com/owner/repository',
     githubUrlHint: 'Enter a public GitHub repository URL. Up to 35 readable source files will be imported.',
     importBtn: 'Import Repository',
@@ -242,7 +245,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     localDropHint: 'Supports TS, JS, Python, Go, Rust, Java, C/C++, HTML, CSS, JSON',
     chooseFolderBtn: 'Select Folder',
     chooseFilesBtn: 'Select Files',
-    loadSampleBtn: 'Open Project',
     close: 'Close',
     sampleInputModalTitle: (fnName) => `Start walkthrough for ${fnName}`,
     sampleInputModalDesc:

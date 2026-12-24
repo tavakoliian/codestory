@@ -1,14 +1,13 @@
 import { useRef, useState, type DragEvent } from 'react';
-import { FolderInput, Github, Loader2, Sparkles, Upload, X } from 'lucide-react';
-import type { CodeFile, Language, SampleProject } from '../types';
+import { FolderInput, Github, Loader2, Upload, X } from 'lucide-react';
+import type { CodeFile, Language } from '../types';
 import type { Translations } from '../i18n/translations';
-import { SAMPLE_PROJECTS } from '../data/samples';
 import { detectLanguage, isReadableTextExtension } from '../utils/languages';
 
 interface ImportModalProps {
   t: Translations;
   language: Language;
-  initialTab: 'github' | 'local' | 'samples';
+  initialTab: 'github' | 'local';
   onClose: () => void;
   onProjectLoaded: (
     projectName: string,
@@ -25,7 +24,7 @@ export function ImportModal({
   onClose,
   onProjectLoaded,
 }: ImportModalProps) {
-  const [tab, setTab] = useState<'github' | 'local' | 'samples'>(initialTab);
+  const [tab, setTab] = useState<'github' | 'local'>(initialTab);
   const [githubUrl, setGithubUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,16 +132,6 @@ export function ImportModal({
     }
   };
 
-  const handlePickSample = (sample: SampleProject) => {
-    onProjectLoaded(
-      sample.name[language],
-      sample.files,
-      sample.entryFile,
-      sample.defaultSampleInput[language]
-    );
-    onClose();
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
@@ -203,21 +192,6 @@ export function ImportModal({
             <span>{t.importLocalTab}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setTab('samples');
-              setError(null);
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-              tab === 'samples'
-                ? 'border-emerald-500 text-[#E6EDF3]'
-                : 'border-transparent text-[#8B98AB] hover:text-[#E6EDF3]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t.importSamplesTab}</span>
-          </button>
         </div>
 
         {/* Content */}
@@ -329,34 +303,6 @@ export function ImportModal({
             </div>
           )}
 
-          {tab === 'samples' && (
-            <div className="space-y-2.5">
-              {SAMPLE_PROJECTS.map((sample) => (
-                <div
-                  key={sample.id}
-                  className="p-3.5 rounded-lg bg-[#0D1117] border border-[#232C3A] flex items-center justify-between gap-4 hover:border-[#3A4960] transition-colors"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-semibold text-[#E6EDF3]">{sample.name[language]}</span>
-                      <span aria-hidden="true" className="text-[#4F5D70]">
-                        ·
-                      </span>
-                      <span className="text-[#6E7D91] code-font">{sample.files.length} files</span>
-                    </div>
-                    <p className="text-xs text-[#8B98AB] leading-5">{sample.description[language]}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handlePickSample(sample)}
-                    className="px-3.5 py-2 text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-[#042117] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {t.loadSampleBtn}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </div>
     </div>

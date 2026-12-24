@@ -9,7 +9,6 @@ import type {
   VoiceName,
   WalkthroughResult,
 } from './types';
-import { SAMPLE_PROJECTS } from './data/samples';
 import { TRANSLATIONS } from './i18n/translations';
 import { collectCallTree, detectAllFunctions } from './utils/codeAnalyzer';
 import { loadPreferences, savePreferences } from './utils/languages';
@@ -28,7 +27,6 @@ interface PendingAnalysis {
 }
 
 export default function App() {
-  const initialSample = SAMPLE_PROJECTS[0];
   const initialPrefs = useMemo(() => loadPreferences(), []);
 
   // Preferences
@@ -40,14 +38,12 @@ export default function App() {
 
   const t = TRANSLATIONS[language];
 
-  // Workspace state
-  const [projectName, setProjectName] = useState<string>(initialSample.name[initialPrefs.language]);
-  const [files, setFiles] = useState<CodeFile[]>(initialSample.files);
-  const [openTabPaths, setOpenTabPaths] = useState<string[]>([initialSample.entryFile]);
-  const [activeFilePath, setActiveFilePath] = useState<string | null>(initialSample.entryFile);
-  const [defaultSampleInput, setDefaultSampleInput] = useState<string>(
-    initialSample.defaultSampleInput[initialPrefs.language]
-  );
+  // Workspace state (starts completely empty)
+  const [projectName, setProjectName] = useState<string>('');
+  const [files, setFiles] = useState<CodeFile[]>([]);
+  const [openTabPaths, setOpenTabPaths] = useState<string[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [defaultSampleInput, setDefaultSampleInput] = useState<string>('');
 
   // Layout panel state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
@@ -56,7 +52,7 @@ export default function App() {
   const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(false);
 
   // Modals
-  const [importModalTab, setImportModalTab] = useState<'github' | 'local' | 'samples' | null>(null);
+  const [importModalTab, setImportModalTab] = useState<'github' | 'local' | null>(null);
   const [pendingAnalysis, setPendingAnalysis] = useState<PendingAnalysis | null>(null);
 
   // Walkthrough & Playback state
@@ -594,6 +590,8 @@ export default function App() {
             activeFileFunctions={activeFileFunctions}
             activeStep={activeStep}
             isAnalyzing={status === 'analyzing'}
+            hasWorkspaceFiles={files.length > 0}
+            onOpenImport={(tab) => setImportModalTab(tab)}
             onSelectTab={openFile}
             onCloseTab={handleCloseTab}
             onTriggerFunctionPlay={handleTriggerFunctionPlay}

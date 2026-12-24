@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Code2, Eye, FileCode2, Pencil, Play, X } from 'lucide-react';
+import { Code2, Eye, FileCode2, FolderInput, Github, Pencil, Play, X } from 'lucide-react';
 import type { CodeFile, DetectedFunction, WalkthroughStep } from '../types';
 import type { Translations } from '../i18n/translations';
 import { getFileBadge } from '../utils/languages';
@@ -12,6 +12,8 @@ interface CodeEditorProps {
   activeFileFunctions: DetectedFunction[];
   activeStep: WalkthroughStep | null;
   isAnalyzing: boolean;
+  hasWorkspaceFiles: boolean;
+  onOpenImport: (tab: 'github' | 'local') => void;
   onSelectTab: (filePath: string) => void;
   onCloseTab: (filePath: string) => void;
   onTriggerFunctionPlay: (fn: DetectedFunction) => void;
@@ -25,6 +27,8 @@ export function CodeEditor({
   activeFileFunctions,
   activeStep,
   isAnalyzing,
+  hasWorkspaceFiles,
+  onOpenImport,
   onSelectTab,
   onCloseTab,
   onTriggerFunctionPlay,
@@ -190,10 +194,37 @@ export function CodeEditor({
 
       {/* Code Viewport */}
       {!activeFile ? (
-        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+        <div
+          dir="auto"
+          className="flex-1 flex flex-col items-center justify-center p-8 text-center"
+        >
           <Code2 className="w-10 h-10 text-[#334155] mb-3" />
-          <h2 className="text-sm font-medium text-[#C4CEDB] mb-1">{t.emptyEditorTitle}</h2>
-          <p className="text-xs text-[#6E7D91] max-w-sm">{t.emptyEditorHint}</p>
+          <h2 className="text-sm font-medium text-[#C4CEDB] mb-1.5">
+            {hasWorkspaceFiles ? t.emptyEditorTitle : t.emptyWorkspaceTitle}
+          </h2>
+          <p className="text-xs text-[#6E7D91] max-w-md leading-6">
+            {hasWorkspaceFiles ? t.emptyEditorHint : t.emptyWorkspaceHint}
+          </p>
+          {!hasWorkspaceFiles && (
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenImport('github')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#042117] rounded-lg transition-colors cursor-pointer"
+              >
+                <Github className="w-3.5 h-3.5" />
+                <span>{t.githubImport}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenImport('local')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#1B2432] hover:bg-[#243043] border border-[#2B3749] text-[#E6EDF3] rounded-lg transition-colors cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-sky-400" />
+                <span>{t.uploadFolder}</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : editMode ? (
         <textarea

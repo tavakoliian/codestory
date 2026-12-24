@@ -111,17 +111,6 @@ export interface WalkthroughResult {
   steps: WalkthroughStep[];
 }
 
-export interface SampleProject {
-  id: string;
-  name: Record<Language, string>;
-  description: Record<Language, string>;
-  languageLabel: string;
-  entryFile: string;
-  entryFunction: string;
-  defaultSampleInput: Record<Language, string>;
-  files: CodeFile[];
-}
-
 export interface UserPreferences {
   language: Language;
   voice: VoiceName;

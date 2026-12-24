@@ -8,7 +8,6 @@ import {
   FolderInput,
   Github,
   Search,
-  Sparkles,
 } from 'lucide-react';
 import type { CodeFile, DetectedFunction, FileTreeNode, Language } from '../types';
 import type { Translations } from '../i18n/translations';
@@ -22,7 +21,7 @@ interface FileExplorerProps {
   highlightedFilePath?: string | null;
   functionsByFile: Map<string, DetectedFunction[]>;
   onSelectFile: (filePath: string) => void;
-  onOpenImportTab: (tab: 'github' | 'local' | 'samples') => void;
+  onOpenImportTab: (tab: 'github' | 'local') => void;
 }
 
 export function FileExplorer({
@@ -136,30 +135,22 @@ export function FileExplorer({
       </div>
 
       {/* Quick Import Actions */}
-      <div className="grid grid-cols-3 gap-1 p-2 border-b border-[#232C3A]">
+      <div className="grid grid-cols-2 gap-1.5 p-2 border-b border-[#232C3A]">
         <button
           type="button"
           onClick={() => onOpenImportTab('github')}
-          className="flex flex-col items-center gap-1 py-1.5 px-1 rounded-md text-[11px] text-[#9AA7B8] hover:text-[#E6EDF3] hover:bg-[#1B2432] transition-colors whitespace-nowrap cursor-pointer"
+          className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-medium text-[#C4CEDB] bg-[#0D1117] hover:text-[#E6EDF3] hover:bg-[#1B2432] border border-[#232C3A] transition-colors whitespace-nowrap cursor-pointer"
         >
-          <Github className="w-3.5 h-3.5 text-emerald-400" />
+          <Github className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>{t.githubImport}</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenImportTab('local')}
-          className="flex flex-col items-center gap-1 py-1.5 px-1 rounded-md text-[11px] text-[#9AA7B8] hover:text-[#E6EDF3] hover:bg-[#1B2432] transition-colors whitespace-nowrap cursor-pointer"
+          className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-medium text-[#C4CEDB] bg-[#0D1117] hover:text-[#E6EDF3] hover:bg-[#1B2432] border border-[#232C3A] transition-colors whitespace-nowrap cursor-pointer"
         >
-          <FolderInput className="w-3.5 h-3.5 text-sky-400" />
+          <FolderInput className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>{t.uploadFolder}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenImportTab('samples')}
-          className="flex flex-col items-center gap-1 py-1.5 px-1 rounded-md text-[11px] text-[#9AA7B8] hover:text-[#E6EDF3] hover:bg-[#1B2432] transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          <span>{t.samples}</span>
         </button>
       </div>
 
@@ -183,9 +174,9 @@ export function FileExplorer({
         {tree.length > 0 ? (
           tree.map((node) => renderNode(node, 0))
         ) : (
-          <div className="px-4 py-8 text-center text-xs text-[#6E7D91]" dir="auto">
-            <FilePlus2 className="w-5 h-5 mx-auto mb-2 opacity-60" />
-            <p>{t.noFilesFound}</p>
+          <div className="px-4 py-10 text-center text-xs text-[#6E7D91] space-y-2" dir="auto">
+            <FilePlus2 className="w-5 h-5 mx-auto opacity-60" />
+            <p className="leading-5">{files.length === 0 ? t.noProjectOpen : t.noFilesFound}</p>
           </div>
         )}
       </div>

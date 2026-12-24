@@ -58,13 +58,15 @@ export function TopBar({
 
       {/* Zone 2: Active project & open project button */}
       <div className="flex items-center gap-2 min-w-0">
-        <span
-          dir={language === 'fa' ? 'rtl' : 'ltr'}
-          className="hidden md:inline-block text-xs text-[#9AA7B8] truncate max-w-[260px]"
-          title={projectName}
-        >
-          {projectName}
-        </span>
+        {projectName && (
+          <span
+            dir={language === 'fa' ? 'rtl' : 'ltr'}
+            className="hidden md:inline-block text-xs text-[#9AA7B8] truncate max-w-[260px]"
+            title={projectName}
+          >
+            {projectName}
+          </span>
+        )}
         <button
           type="button"
           dir={language === 'fa' ? 'rtl' : 'ltr'}
