@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnalysisProgressState,
+  AppAlert,
   BottomTab,
   CodeFile,
+  CodeQAMessage,
+  CodeReference,
   CollectedFunction,
   DetectedFunction,
   Language,
   PlaybackStatus,
+  RightPanelMode,
   VoiceName,
   WalkthroughResult,
 } from './types';
 import { TRANSLATIONS } from './i18n/translations';
 import { collectCallTree, detectAllFunctions } from './utils/codeAnalyzer';
+import { buildGroundedContext } from './utils/sourceRetriever';
 import { loadPreferences, savePreferences } from './utils/languages';
 import { TopBar } from './components/TopBar';
+import { AppAlertBanner } from './components/AppAlertBanner';
 import { FileExplorer } from './components/FileExplorer';
 import { CodeEditor } from './components/CodeEditor';
 import { PlaybackControls } from './components/PlaybackControls';
@@ -52,8 +58,20 @@ export default function App() {
   // Layout panel state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [teacherOpen, setTeacherOpen] = useState<boolean>(true);
+  const [rightPanelMode, setRightPanelMode] = useState<RightPanelMode>('voice');
   const [bottomTab, setBottomTab] = useState<BottomTab>('stack');
   const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(false);
+
+  // Source-grounded Code Q&A state
+  const [qaMessages, setQaMessages] = useState<CodeQAMessage[]>([]);
+  const [qaLoading, setQaLoading] = useState<boolean>(false);
+  const [qaError, setQaError] = useState<string | null>(null);
+  const [focusedLocation, setFocusedLocation] = useState<{
+    filePath: string;
+    line: number;
+    nonce: number;
+  } | null>(null);
+  const qaRequestTokenRef = useRef<number>(0);
 
   // Modals
   const [importModalTab, setImportModalTab] = useState<'github' | 'local' | null>(null);
@@ -80,11 +98,25 @@ export default function App() {
   const [ttsLoading, setTtsLoading] = useState<boolean>(false);
   const [ttsSpeaking, setTtsSpeaking] = useState<boolean>(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
+  const [appAlert, setAppAlert] = useState<AppAlert | null>(null);
   const [audioReplayNonce, setAudioReplayNonce] = useState<number>(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
-  const inFlightTtsRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const inFlightTtsRef = useRef<
+    Map<
+      string,
+      Promise<{
+        blobUrl: string | null;
+        error: string | null;
+        code?: string;
+        retryAfter?: string;
+        model?: string;
+        isQuotaExceeded?: boolean;
+      }>
+    >
+  >(new Map());
+  const ttsQuotaBlockedRef = useRef<boolean>(false);
   const mutedAdvanceTimerRef = useRef<number | null>(null);
   const activeRunTokenRef = useRef<number>(0);
 
@@ -163,15 +195,41 @@ export default function App() {
     setTtsLoading(false);
   }, []);
 
-  // Fetch & cache WAV audio from Gemini TTS
+  // Fetch & cache WAV audio from Gemini TTS, preserving structured API / quota errors for the UI
   const fetchStepAudio = useCallback(
-    async (text: string, lang: Language, voiceName: VoiceName): Promise<string | null> => {
+    async (
+      text: string,
+      lang: Language,
+      voiceName: VoiceName,
+      bypassQuotaBlock = false
+    ): Promise<{
+      blobUrl: string | null;
+      error: string | null;
+      code?: string;
+      retryAfter?: string;
+      model?: string;
+      isQuotaExceeded?: boolean;
+    }> => {
       const trimmed = text.trim();
-      if (!trimmed) return null;
+      if (!trimmed) return { blobUrl: null, error: null };
 
       const cacheKey = `${lang}:${voiceName}:${trimmed}`;
       const cached = audioCacheRef.current.get(cacheKey);
-      if (cached) return cached;
+      if (cached) return { blobUrl: cached, error: null };
+
+      if (ttsQuotaBlockedRef.current && !bypassQuotaBlock) {
+        return {
+          blobUrl: null,
+          error:
+            appAlert?.source === 'tts'
+              ? appAlert.message
+              : lang === 'fa'
+              ? 'سهمیه روزانه سرویس صوتی پر شده است.'
+              : 'TTS quota limit reached.',
+          code: 'too_many_requests',
+          isQuotaExceeded: true,
+        };
+      }
 
       const existingPromise = inFlightTtsRef.current.get(cacheKey);
       if (existingPromise) return existingPromise;
@@ -184,10 +242,39 @@ export default function App() {
             body: JSON.stringify({ text: trimmed, language: lang, voice: voiceName }),
           });
           if (!resp.ok) {
-            return null;
+            let errBody: {
+              error?: string;
+              code?: string;
+              retryAfter?: string;
+              model?: string;
+              isQuotaExceeded?: boolean;
+            } = {};
+            try {
+              errBody = (await resp.json()) as typeof errBody;
+            } catch {
+              // ignore non-JSON fallback
+            }
+            const isQuota =
+              resp.status === 429 ||
+              errBody.code === 'too_many_requests' ||
+              errBody.isQuotaExceeded === true;
+            if (isQuota) {
+              ttsQuotaBlockedRef.current = true;
+            }
+            return {
+              blobUrl: null,
+              error: errBody.error || t.ttsError,
+              code: errBody.code,
+              retryAfter: errBody.retryAfter,
+              model: errBody.model,
+              isQuotaExceeded: isQuota,
+            };
           }
           const data = (await resp.json()) as { audioBase64?: string; mimeType?: string };
-          if (!data.audioBase64) return null;
+          if (!data.audioBase64) {
+            return { blobUrl: null, error: t.ttsError };
+          }
+          ttsQuotaBlockedRef.current = false;
           const mime = data.mimeType || 'audio/wav';
           const binary = atob(data.audioBase64);
           const bytes = new Uint8Array(binary.length);
@@ -196,9 +283,9 @@ export default function App() {
           }
           const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
           audioCacheRef.current.set(cacheKey, blobUrl);
-          return blobUrl;
+          return { blobUrl, error: null };
         } catch {
-          return null;
+          return { blobUrl: null, error: t.ttsError };
         } finally {
           inFlightTtsRef.current.delete(cacheKey);
         }
@@ -207,7 +294,7 @@ export default function App() {
       inFlightTtsRef.current.set(cacheKey, promise);
       return promise;
     },
-    []
+    [appAlert, t.ttsError]
   );
 
   // Clean up object URLs on unmount
@@ -277,8 +364,8 @@ export default function App() {
       }
     };
 
-    // Prefetch next step's voice in background so transitions feel seamless
-    if (!muted && currentStepIndex + 1 < total) {
+    // Prefetch next step's voice only when TTS quota is healthy
+    if (!muted && !ttsQuotaBlockedRef.current && currentStepIndex + 1 < total) {
       const nextStep = walkthrough.steps[currentStepIndex + 1];
       void fetchStepAudio(nextStep.spokenScript, language, voice);
     }
@@ -297,13 +384,24 @@ export default function App() {
     setTtsLoading(true);
     setTtsSpeaking(false);
 
-    void fetchStepAudio(activeStep.spokenScript, language, voice).then((blobUrl) => {
+    void fetchStepAudio(activeStep.spokenScript, language, voice).then((ttsRes) => {
       if (activeRunTokenRef.current !== stepToken) return;
       setTtsLoading(false);
 
-      if (!blobUrl) {
-        setTtsError(t.ttsError);
-        // Keep the walkthrough flowing gently on reading timer if TTS fails transiently
+      if (!ttsRes.blobUrl) {
+        const displayMsg = ttsRes.error || t.ttsError;
+        setTtsError(displayMsg);
+        setAppAlert({
+          id: `tts-${Date.now()}`,
+          severity: ttsRes.isQuotaExceeded ? 'warning' : 'error',
+          source: 'tts',
+          message: displayMsg,
+          code: ttsRes.code,
+          retryAfter: ttsRes.retryAfter,
+          model: ttsRes.model,
+          isQuotaExceeded: ttsRes.isQuotaExceeded,
+        });
+        // Keep the walkthrough flowing gently on reading timer if TTS fails or hits quota
         mutedAdvanceTimerRef.current = window.setTimeout(advanceOrFinish, 4500);
         return;
       }
@@ -312,7 +410,7 @@ export default function App() {
         audioRef.current = new Audio();
       }
       const audio = audioRef.current;
-      audio.src = blobUrl;
+      audio.src = ttsRes.blobUrl;
       audio.playbackRate = speechRate;
       audio.onended = () => {
         if (activeRunTokenRef.current !== stepToken) return;
@@ -391,7 +489,9 @@ export default function App() {
       stopAudio();
       const runToken = ++activeRunTokenRef.current;
       setTeacherOpen(true);
+      setRightPanelMode('voice');
       setBottomCollapsed(false);
+      setFocusedLocation(null);
       setErrorMessage(null);
       setTtsError(null);
       setWalkthrough(null);
@@ -435,10 +535,27 @@ export default function App() {
 
         const contentType = resp.headers.get('content-type') || '';
         if (!resp.ok || !contentType.includes('application/x-ndjson') || !resp.body) {
-          const data = (await resp.json()) as WalkthroughResult & { error?: string };
+          const data = (await resp.json()) as WalkthroughResult & {
+            error?: string;
+            code?: string;
+            retryAfter?: string;
+            model?: string;
+            isQuotaExceeded?: boolean;
+          };
           if (activeRunTokenRef.current !== runToken) return;
           if (!resp.ok || !Array.isArray(data.steps) || data.steps.length === 0) {
-            setErrorMessage(data.error || 'Failed to generate walkthrough steps.');
+            const msg = data.error || 'Failed to generate walkthrough steps.';
+            setErrorMessage(msg);
+            setAppAlert({
+              id: `explain-${Date.now()}`,
+              severity: data.isQuotaExceeded ? 'warning' : 'error',
+              source: 'explain',
+              message: msg,
+              code: data.code,
+              retryAfter: data.retryAfter,
+              model: data.model,
+              isQuotaExceeded: data.isQuotaExceeded,
+            });
             setStatus('error');
             return;
           }
@@ -543,6 +660,12 @@ export default function App() {
 
         if (streamError) {
           setErrorMessage(streamError);
+          setAppAlert({
+            id: `explain-stream-${Date.now()}`,
+            severity: streamError.includes('Free Tier') || streamError.includes('سهمیه') ? 'warning' : 'error',
+            source: 'explain',
+            message: streamError,
+          });
           setStatus('error');
           return;
         }
@@ -600,6 +723,7 @@ export default function App() {
   ) => {
     stopAudio();
     activeRunTokenRef.current += 1;
+    qaRequestTokenRef.current += 1;
     setProjectName(name);
     setFiles(newFiles);
     setDirectories(newDirectories);
@@ -608,6 +732,10 @@ export default function App() {
     setStatus('idle');
     setErrorMessage(null);
     setTtsError(null);
+    setQaMessages([]);
+    setQaLoading(false);
+    setQaError(null);
+    setFocusedLocation(null);
     setDefaultSampleInput(sampleInput || '');
 
     const firstFile =
@@ -617,6 +745,133 @@ export default function App() {
     setOpenTabPaths(firstFile ? [firstFile] : []);
     setActiveFilePath(firstFile);
   };
+
+  const handleAskCode = useCallback(
+    async (question: string) => {
+      const trimmed = question.trim();
+      if (!trimmed || files.length === 0) return;
+
+      const reqToken = ++qaRequestTokenRef.current;
+      const userMsg: CodeQAMessage = {
+        id: `u-${Date.now()}-${reqToken}`,
+        role: 'user',
+        content: trimmed,
+        createdAt: Date.now(),
+      };
+
+      const historySnapshot = qaMessages.slice(-4).map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 600),
+      }));
+
+      setTeacherOpen(true);
+      setRightPanelMode('qa');
+      setQaError(null);
+      setQaLoading(true);
+      setQaMessages((prev) => [...prev, userMsg]);
+
+      try {
+        const bundle = buildGroundedContext(trimmed, files, allFunctions, {
+          activeFilePath,
+          maxFiles: 12,
+          maxTotalChars: 52000,
+          maxFileChars: 11000,
+        });
+
+        const resp = await fetch('/api/ask-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: trimmed,
+            language,
+            model: analysisModel,
+            repoMap: bundle.repoMapText,
+            contextFiles: bundle.selectedFiles,
+            fileLineCounts: bundle.fileLineCounts,
+            history: historySnapshot,
+          }),
+        });
+
+        const data = (await resp.json()) as {
+          answer?: string;
+          notFoundInSource?: boolean;
+          references?: CodeReference[];
+          followUps?: string[];
+          analyzedFilesCount?: number;
+          analyzedFiles?: string[];
+          model?: string;
+          error?: string;
+          code?: string;
+          retryAfter?: string;
+          isQuotaExceeded?: boolean;
+        };
+
+        if (qaRequestTokenRef.current !== reqToken) return;
+
+        if (!resp.ok || !data.answer) {
+          const msg = data.error || t.qaErrorFallback;
+          setQaError(msg);
+          setAppAlert({
+            id: `qa-${Date.now()}`,
+            severity: data.isQuotaExceeded ? 'warning' : 'error',
+            source: 'qa',
+            message: msg,
+            code: data.code,
+            retryAfter: data.retryAfter,
+            model: data.model,
+            isQuotaExceeded: data.isQuotaExceeded,
+          });
+          return;
+        }
+
+        const assistantMsg: CodeQAMessage = {
+          id: `a-${Date.now()}-${reqToken}`,
+          role: 'assistant',
+          content: data.answer,
+          references: Array.isArray(data.references) ? data.references : [],
+          followUps: Array.isArray(data.followUps) ? data.followUps : [],
+          notFoundInSource: data.notFoundInSource === true,
+          analyzedFilesCount: data.analyzedFilesCount,
+          analyzedFiles: data.analyzedFiles,
+          model: data.model || analysisModel,
+          createdAt: Date.now(),
+        };
+        setQaMessages((prev) => [...prev, assistantMsg]);
+      } catch {
+        if (qaRequestTokenRef.current !== reqToken) return;
+        setQaError(t.qaErrorFallback);
+      } finally {
+        if (qaRequestTokenRef.current === reqToken) {
+          setQaLoading(false);
+        }
+      }
+    },
+    [files, allFunctions, activeFilePath, language, analysisModel, qaMessages, t.qaErrorFallback]
+  );
+
+  const handleClearQA = useCallback(() => {
+    qaRequestTokenRef.current += 1;
+    setQaMessages([]);
+    setQaLoading(false);
+    setQaError(null);
+    setFocusedLocation(null);
+  }, []);
+
+  const handleJumpToReference = useCallback(
+    (ref: CodeReference) => {
+      if (!filesByPath.has(ref.filePath)) return;
+      openFile(ref.filePath);
+      setFocusedLocation({
+        filePath: ref.filePath,
+        line: ref.line,
+        nonce: Date.now(),
+      });
+      if (window.innerWidth < 768) {
+        setTeacherOpen(false);
+      }
+    },
+    [filesByPath, openFile]
+  );
 
   const handlePlayPause = useCallback(() => {
     if (!walkthrough) return;
@@ -643,7 +898,9 @@ export default function App() {
 
   const handleReplay = useCallback(() => {
     if (!walkthrough) return;
+    ttsQuotaBlockedRef.current = false;
     setTtsError(null);
+    setAppAlert((prev) => (prev?.source === 'tts' ? null : prev));
     setStatus('playing');
     setAudioReplayNonce((n) => n + 1);
   }, [walkthrough]);
@@ -727,6 +984,19 @@ export default function App() {
         teacherOpen={teacherOpen}
       />
 
+      {appAlert && (
+        <AppAlertBanner
+          alert={appAlert}
+          language={language}
+          onDismiss={() => setAppAlert(null)}
+          onMuteAndContinue={() => {
+            setMuted(true);
+            setTtsError(null);
+            setAppAlert(null);
+          }}
+        />
+      )}
+
       {/* Main 3-column IDE workspace (strictly LTR like VS Code: Explorer left, Editor center, Teacher right) */}
       <div dir="ltr" className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* Left Explorer Panel */}
@@ -759,6 +1029,7 @@ export default function App() {
             activeStep={activeStep}
             isAnalyzing={status === 'analyzing'}
             hasWorkspaceFiles={files.length > 0}
+            focusedLocation={focusedLocation}
             onOpenImport={(tab) => setImportModalTab(tab)}
             onSelectTab={openFile}
             onCloseTab={handleCloseTab}
@@ -836,6 +1107,20 @@ export default function App() {
                   });
                 }
               }}
+              panelMode={rightPanelMode}
+              onPanelModeChange={setRightPanelMode}
+              hasWorkspaceFiles={files.length > 0}
+              totalFilesCount={files.length}
+              qaMessages={qaMessages}
+              qaLoading={qaLoading}
+              qaError={qaError}
+              activeModel={analysisModel}
+              allFunctions={allFunctions}
+              onAskCode={(q) => void handleAskCode(q)}
+              onClearQA={handleClearQA}
+              onJumpToReference={handleJumpToReference}
+              onPlayFunction={handleTriggerFunctionPlay}
+              onOpenImport={(tab) => setImportModalTab(tab)}
             />
           </div>
         )}

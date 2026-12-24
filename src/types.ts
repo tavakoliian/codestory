@@ -131,6 +131,40 @@ export interface ModelOption {
   recommended?: boolean;
 }
 
+export type RightPanelMode = 'voice' | 'qa';
+
+export interface CodeReference {
+  filePath: string;
+  functionName?: string;
+  line: number;
+  endLine?: number;
+  reason: string;
+}
+
+export interface CodeQAMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  references?: CodeReference[];
+  followUps?: string[];
+  notFoundInSource?: boolean;
+  analyzedFilesCount?: number;
+  analyzedFiles?: string[];
+  model?: string;
+  createdAt: number;
+}
+
+export interface AppAlert {
+  id: string;
+  severity: 'error' | 'warning';
+  source: 'tts' | 'explain' | 'qa' | 'settings' | 'github';
+  message: string;
+  code?: string;
+  retryAfter?: string;
+  model?: string;
+  isQuotaExceeded?: boolean;
+}
+
 export interface UserPreferences {
   language: Language;
   voice: VoiceName;

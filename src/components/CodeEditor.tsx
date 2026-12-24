@@ -25,6 +25,7 @@ interface CodeEditorProps {
   activeStep: WalkthroughStep | null;
   isAnalyzing: boolean;
   hasWorkspaceFiles: boolean;
+  focusedLocation?: { filePath: string; line: number; nonce: number } | null;
   onOpenImport: (tab: 'github' | 'local') => void;
   onSelectTab: (filePath: string) => void;
   onCloseTab: (filePath: string) => void;
@@ -40,6 +41,7 @@ export function CodeEditor({
   activeStep,
   isAnalyzing,
   hasWorkspaceFiles,
+  focusedLocation,
   onOpenImport,
   onSelectTab,
   onCloseTab,
@@ -50,6 +52,7 @@ export function CodeEditor({
   const [hoveredLine, setHoveredLine] = useState<number | null>(null);
   const [foldedByFile, setFoldedByFile] = useState<Map<string, Set<number>>>(() => new Map());
   const activeLineRef = useRef<HTMLDivElement | null>(null);
+  const focusedLineRef = useRef<HTMLDivElement | null>(null);
 
   const lines = useMemo(
     () => (activeFile ? activeFile.content.split('\n') : []),
@@ -108,16 +111,24 @@ export function CodeEditor({
       ? activeStep.line
       : null;
 
-  // Auto-unfold any block containing the active walkthrough line so highlights are always visible
+  const focusedLineNumber =
+    focusedLocation && activeFile && focusedLocation.filePath === activeFile.path
+      ? focusedLocation.line
+      : null;
+
+  // Auto-unfold any block containing the active walkthrough line or Q&A focused line
   useEffect(() => {
-    if (!activeFile || activeLineNumber === null) return;
+    if (!activeFile) return;
+    const targets = [activeLineNumber, focusedLineNumber].filter((n): n is number => n !== null);
+    if (targets.length === 0) return;
+
     const raw = foldedByFile.get(activeFile.path);
     if (!raw || raw.size === 0) return;
 
     const toOpen: number[] = [];
     for (const start of raw) {
       const end = foldRanges.get(start);
-      if (end && activeLineNumber > start && activeLineNumber <= end) {
+      if (end && targets.some((ln) => ln > start && ln <= end)) {
         toOpen.push(start);
       }
     }
@@ -130,7 +141,7 @@ export function CodeEditor({
       next.set(activeFile.path, updated);
       return next;
     });
-  }, [activeFile, activeLineNumber, foldRanges, foldedByFile]);
+  }, [activeFile, activeLineNumber, focusedLineNumber, foldRanges, foldedByFile]);
 
   const activeFnRange = useMemo(() => {
     if (!activeStep || !activeFile || activeStep.filePath !== activeFile.path) return null;
@@ -139,12 +150,12 @@ export function CodeEditor({
     return { start: match.startLine, end: match.endLine };
   }, [activeStep, activeFile, activeFileFunctions]);
 
-  // Smoothly switch back to interactive view when AI starts walking a file
+  // Smoothly switch back to interactive view when AI walks or Q&A jumps to a line
   useEffect(() => {
-    if (activeLineNumber !== null && editMode) {
+    if ((activeLineNumber !== null || focusedLineNumber !== null) && editMode) {
       setEditMode(false);
     }
-  }, [activeLineNumber, editMode]);
+  }, [activeLineNumber, focusedLineNumber, editMode]);
 
   // Auto-scroll smoothly to active execution line
   useEffect(() => {
@@ -155,6 +166,16 @@ export function CodeEditor({
       });
     }
   }, [activeLineNumber, activeFile?.path]);
+
+  // Auto-scroll smoothly to line referenced by Ask Code answer
+  useEffect(() => {
+    if (focusedLineNumber !== null && focusedLineRef.current) {
+      focusedLineRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [focusedLineNumber, focusedLocation?.nonce, activeFile?.path]);
 
   return (
     <section
@@ -329,6 +350,7 @@ export function CodeEditor({
               const foldedCount = isFolded ? foldEndLine - lineNum : 0;
 
               const isActiveLine = activeLineNumber === lineNum;
+              const isFocusedLine = !isActiveLine && focusedLineNumber === lineNum;
               const isInsideActiveFn =
                 activeFnRange !== null &&
                 lineNum >= activeFnRange.start &&
@@ -342,11 +364,12 @@ export function CodeEditor({
               return (
                 <div
                   key={lineNum}
-                  ref={isActiveLine ? activeLineRef : null}
+                  ref={isActiveLine ? activeLineRef : isFocusedLine ? focusedLineRef : null}
                   onMouseEnter={() => setHoveredLine(lineNum)}
                   onMouseLeave={() => setHoveredLine((prev) => (prev === lineNum ? null : prev))}
                   data-line-number={lineNum}
                   data-active-line={isActiveLine ? 'true' : undefined}
+                  data-focused-line={isFocusedLine ? 'true' : undefined}
                   className={`group relative flex items-stretch px-2 transition-colors duration-150 ${
                     isActiveLine
                       ? isCallLine
@@ -354,6 +377,8 @@ export function CodeEditor({
                         : isReturnLine
                         ? 'bg-amber-500/15 animate-line-enter'
                         : 'bg-emerald-500/16 animate-line-enter'
+                      : isFocusedLine
+                      ? 'bg-sky-500/20 ring-1 ring-inset ring-sky-400/40 animate-line-enter'
                       : isInsideActiveFn
                       ? 'bg-[#131B26]/65'
                       : fn && isHovered

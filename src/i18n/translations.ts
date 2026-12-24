@@ -105,6 +105,23 @@ export interface Translations {
   queuedLabel: string;
   doneLabel: string;
   elapsedLabel: string;
+  askCodeTab: string;
+  qaEmptyTitle: string;
+  qaEmptyBody: string;
+  qaNoProjectTitle: string;
+  qaNoProjectBody: string;
+  qaPlaceholder: string;
+  qaSend: string;
+  qaThinking: string;
+  qaClearChat: string;
+  qaSourcesTitle: string;
+  qaNotFoundBadge: string;
+  qaCheckedFiles: (shown: number, total: number) => string;
+  qaJumpToLine: (line: number) => string;
+  qaPlayFunctionTooltip: (name: string) => string;
+  qaFollowUpsTitle: string;
+  qaPromptHints: string[];
+  qaErrorFallback: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -127,7 +144,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     editMode: 'ویرایش',
     viewMode: 'نمایش تعاملی',
     functionsCount: (n) => `${n} تابع`,
-    teacherTitle: 'معلم صوتی جمینای',
+    teacherTitle: 'دستیار صوتی',
     teacherEmptyTitle: 'آماده توضیح خط‌به‌خط کد هستم',
     teacherEmptyBody:
       'روی یکی از توابع در ویرایشگر موس ببرید و روی دکمه Play سبز کلیک کنید. تمام توابع مرتبط را جمع‌آوری می‌کنم و مثل یک معلم صبور، خط‌به‌خط با صدا و انیمیشن برایتان توضیح می‌دهم.',
@@ -232,6 +249,29 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     queuedLabel: 'در صف',
     doneLabel: 'بررسی شد',
     elapsedLabel: 'زمان سپری‌شده',
+    askCodeTab: 'پرسش از کد',
+    qaEmptyTitle: 'سؤال خود را مستقیماً از سورس‌کد بپرسید',
+    qaEmptyBody:
+      'پاسخ‌ها فقط بر اساس فایل‌های واقعی پروژه بارگذاری‌شده داده می‌شوند و همراه با لینک مستقیم به فایل، نام تابع و شماره خط هستند.',
+    qaNoProjectTitle: 'هنوز پروژه‌ای بارگذاری نشده است',
+    qaNoProjectBody:
+      'برای پرسش از سورس‌کد، ابتدا یک مخزن گیت‌هاب یا پوشه محلی را باز کنید.',
+    qaPlaceholder: 'مثلاً: نقطه شروع ساخت container کجاست و کدام تابع آن را اجرا می‌کند؟',
+    qaSend: 'ارسال',
+    qaThinking: 'در حال جست‌وجو و بررسی سورس‌کد پروژه...',
+    qaClearChat: 'پاک کردن گفتگو',
+    qaSourcesTitle: 'ارجاع‌های مستقیم در سورس‌کد',
+    qaNotFoundBadge: 'در فایل‌های بررسی‌شده پیدا نشد',
+    qaCheckedFiles: (shown, total) => `${shown} فایل از ${total} فایل پروژه بررسی شد`,
+    qaJumpToLine: (line) => `خط ${line}`,
+    qaPlayFunctionTooltip: (name) => `اجرای توضیح صوتی تابع ${name}`,
+    qaFollowUpsTitle: 'سؤال‌های پیشنهادی بعدی',
+    qaPromptHints: [
+      'نقطه شروع اجرای این پروژه کجاست؟',
+      'ساختار پوشه‌ها و مسئولیت فایل‌های اصلی چیست؟',
+      'مهم‌ترین تابع‌های پروژه کدام‌اند و چطور به هم وصل می‌شوند؟',
+    ],
+    qaErrorFallback: 'خطا در دریافت پاسخ از سورس‌کد. لطفاً دوباره تلاش کنید.',
   },
   en: {
     appName: 'CodeStory Studio',
@@ -252,7 +292,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     editMode: 'Edit',
     viewMode: 'Interactive View',
     functionsCount: (n) => `${n} fn`,
-    teacherTitle: 'Gemini Voice Teacher',
+    teacherTitle: 'Voice Assistant',
     teacherEmptyTitle: 'Ready to explain your code line by line',
     teacherEmptyBody:
       'Hover over any function in the editor and click the green Play button. I will gather every connected helper function and explain each line patiently with voice and animation.',
@@ -357,5 +397,28 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     queuedLabel: 'Queued',
     doneLabel: 'Done',
     elapsedLabel: 'Elapsed',
+    askCodeTab: 'Ask Code',
+    qaEmptyTitle: 'Ask questions grounded in your source code',
+    qaEmptyBody:
+      'Answers rely strictly on the loaded repository files and include clickable links to exact files, functions, and line numbers.',
+    qaNoProjectTitle: 'No project loaded yet',
+    qaNoProjectBody:
+      'Import a GitHub repository or local folder first to ask questions grounded in its source code.',
+    qaPlaceholder: 'e.g. Where does container creation start and which function drives it?',
+    qaSend: 'Send',
+    qaThinking: 'Searching and analyzing project source files...',
+    qaClearChat: 'Clear chat',
+    qaSourcesTitle: 'Direct Source References',
+    qaNotFoundBadge: 'Not found in inspected source files',
+    qaCheckedFiles: (shown, total) => `Checked ${shown} of ${total} project files`,
+    qaJumpToLine: (line) => `Line ${line}`,
+    qaPlayFunctionTooltip: (name) => `Start voice walkthrough for ${name}`,
+    qaFollowUpsTitle: 'Suggested follow-ups',
+    qaPromptHints: [
+      'Where is the main entry point of this project?',
+      'What is the folder structure and role of the core files?',
+      'Which key functions handle the main workflow?',
+    ],
+    qaErrorFallback: 'Failed to answer from the source code. Please try again.',
   },
 };

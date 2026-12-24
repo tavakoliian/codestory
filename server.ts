@@ -95,32 +95,141 @@ function resolveAnalysisModel(requested: unknown): string {
   return clean;
 }
 
-function extractGeminiError(err: unknown): { status: number; message: string } {
-  const fallback = 'Unexpected server error while calling Gemini API.';
-  if (!err || typeof err !== 'object') {
-    return { status: 500, message: fallback };
+function buildGenerationConfig(modelId: string): { thinking_level?: 'minimal' | 'low' } | undefined {
+  const lower = modelId.toLowerCase();
+  if (lower === 'gemini-helium' || lower === 'gemini-4-helium') {
+    return { thinking_level: 'minimal' };
   }
-  const e = err as { status?: number; statusCode?: number; message?: string };
-  const rawMessage = typeof e.message === 'string' ? e.message : fallback;
-  const code = Number(e.status || e.statusCode || 0);
+  return undefined;
+}
 
-  if (code === 429 || rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+interface StructuredApiError {
+  status: number;
+  code: string;
+  message: string;
+  detail?: string;
+  retryAfter?: string;
+  model?: string;
+  isQuotaExceeded: boolean;
+}
+
+function extractGeminiError(err: unknown, language: 'fa' | 'en' = 'fa'): StructuredApiError {
+  const fallback =
+    language === 'fa'
+      ? 'خطای غیرمنتظره‌ای هنگام ارتباط با سرویس Gemini رخ داد.'
+      : 'Unexpected server error while calling Gemini API.';
+
+  if (!err || typeof err !== 'object') {
+    return { status: 500, code: 'internal_error', message: fallback, isQuotaExceeded: false };
+  }
+
+  const e = err as {
+    status?: number;
+    statusCode?: number;
+    code?: string | number;
+    message?: string;
+    error?: { message?: string; code?: string | number; status?: string };
+  };
+
+  const nestedMessage = typeof e.error?.message === 'string' ? e.error.message : '';
+  const nestedCode = e.error?.code ? String(e.error.code) : '';
+  const topCode = e.code ? String(e.code) : '';
+  const rawMessage = (nestedMessage || (typeof e.message === 'string' ? e.message : '') || fallback).trim();
+  const normalizedCode = (nestedCode || topCode || e.error?.status || '').toLowerCase();
+  const numericStatus = Number(e.status || e.statusCode || 0);
+  const lowerMsg = rawMessage.toLowerCase();
+
+  // Detect rate-limit / Free Tier / quota exhaustion across both legacy and Interactions API shapes
+  const isRateLimit =
+    numericStatus === 429 ||
+    normalizedCode === 'too_many_requests' ||
+    normalizedCode === 'resource_exhausted' ||
+    normalizedCode === 'rate_limit_exceeded' ||
+    lowerMsg.includes('rate limit exceeded') ||
+    lowerMsg.includes('too_many_requests') ||
+    lowerMsg.includes('resource_exhausted') ||
+    lowerMsg.includes('quota exceeded') ||
+    lowerMsg.includes('429');
+
+  if (isRateLimit) {
+    const modelMatch = rawMessage.match(/model\s+([a-z0-9._-]+)/i);
+    const limitMatch = rawMessage.match(/\(limit:\s*([^)]+)\)/i);
+    const retryMatch = rawMessage.match(/retry in\s+([0-9hms.\s]+)/i);
+    const model = modelMatch?.[1];
+    const limitInfo = limitMatch?.[1]?.trim();
+    const retryAfter = retryMatch?.[1]?.trim();
+
+    let message: string;
+    if (language === 'fa') {
+      const ltr = (s: string) => `\u2066${s}\u2069`;
+      const parts: string[] = [
+        model
+          ? `محدودیت نرخ یا سهمیه (${ltr('Free Tier')}) برای مدل ${ltr(model)} پر شده است`
+          : 'محدودیت نرخ یا سهمیه درخواست Gemini پر شده است',
+      ];
+      if (limitInfo) parts.push(`(سقف: ${ltr(limitInfo)})`);
+      if (retryAfter) parts.push(`— امکان تلاش مجدد پس از ${ltr(retryAfter)}.`);
+      else parts.push('. لطفاً کمی بعد دوباره تلاش کنید یا پلن خود را بررسی کنید.');
+      message = parts.join(' ');
+    } else {
+      message = rawMessage;
+    }
+
     return {
       status: 429,
-      message:
-        'سهمیه یا محدودیت نرخ درخواست Gemini پر شده است. لطفاً کمی بعد دوباره تلاش کنید یا کلید API را در Settings > Secrets بررسی کنید.',
+      code: 'too_many_requests',
+      message,
+      detail: rawMessage.slice(0, 420),
+      retryAfter,
+      model,
+      isQuotaExceeded: true,
     };
   }
-  if (code === 403 || code === 401 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+
+  const isAuthError =
+    numericStatus === 401 ||
+    numericStatus === 403 ||
+    normalizedCode === 'unauthenticated' ||
+    normalizedCode === 'permission_denied' ||
+    lowerMsg.includes('api_key_invalid') ||
+    lowerMsg.includes('permission_denied') ||
+    lowerMsg.includes('unauthorized');
+
+  if (isAuthError) {
     return {
-      status: 403,
-      message: 'کلید Gemini API معتبر نیست یا تنظیم نشده است. لطفاً پنل Settings > Secrets را بررسی کنید.',
+      status: numericStatus === 401 ? 401 : 403,
+      code: normalizedCode || 'permission_denied',
+      message:
+        language === 'fa'
+          ? 'کلید Gemini API معتبر نیست یا دسترسی ندارد. لطفاً Settings > Secrets یا فایل .env را بررسی کنید.'
+          : 'Gemini API key is invalid or unauthorized. Please check Settings > Secrets or your .env file.',
+      detail: rawMessage.slice(0, 320),
+      isQuotaExceeded: false,
     };
   }
+
   return {
-    status: code >= 400 && code < 600 ? code : 500,
+    status: numericStatus >= 400 && numericStatus < 600 ? numericStatus : 500,
+    code: normalizedCode || 'api_error',
     message: rawMessage.slice(0, 400),
+    isQuotaExceeded: false,
   };
+}
+
+function sendErrorResponse(
+  res: Response,
+  apiErr: StructuredApiError,
+  extra: Record<string, unknown> = {}
+) {
+  res.status(apiErr.status).json({
+    ...extra,
+    error: apiErr.message,
+    code: apiErr.code,
+    ...(apiErr.retryAfter ? { retryAfter: apiErr.retryAfter } : {}),
+    ...(apiErr.model ? { model: apiErr.model } : {}),
+    ...(apiErr.detail ? { detail: apiErr.detail } : {}),
+    isQuotaExceeded: apiErr.isQuotaExceeded,
+  });
 }
 
 const app = express();
@@ -137,8 +246,8 @@ app.post('/api/github/import', async (req: Request, res: Response) => {
       res.status(err.status).json({ error: err.message });
       return;
     }
-    console.error('GitHub import error:', err);
-    res.status(500).json({ error: 'خطا در اتصال به گیت‌هاب. لطفاً دوباره تلاش کنید.' });
+    const apiErr = extractGeminiError(err, 'fa');
+    sendErrorResponse(res, apiErr);
   }
 });
 
@@ -202,13 +311,8 @@ app.post('/api/settings/test', async (_req: Request, res: Response) => {
       models,
     });
   } catch (err) {
-    console.error('Settings test error:', err);
-    const { status, message } = extractGeminiError(err);
-    res.status(status).json({
-      ok: false,
-      keyConfigured: true,
-      error: message,
-    });
+    const apiErr = extractGeminiError(err, 'fa');
+    sendErrorResponse(res, apiErr, { ok: false, keyConfigured: true });
   }
 });
 
@@ -405,17 +509,6 @@ Trace this execution step by step with complete variable states, call stack fram
         .filter(Boolean)
     );
 
-    const buildGenerationConfig = (modelId: string): { thinking_level?: 'minimal' | 'low' } | undefined => {
-      const lower = modelId.toLowerCase();
-      if (lower === 'gemini-helium' || lower === 'gemini-4-helium') {
-        return { thinking_level: 'minimal' };
-      }
-      if (lower.includes('flash-lite')) {
-        return undefined;
-      }
-      return undefined;
-    };
-
     const generationConfig = buildGenerationConfig(selectedModel);
 
     if (!wantsStream) {
@@ -602,16 +695,342 @@ Trace this execution step by step with complete variable states, call stack fram
       clearInterval(heartbeatTimer);
     }
   } catch (err) {
-    console.error('Explain API error:', err);
-    const { status, message } = extractGeminiError(err);
+    const reqLang = req.body?.language === 'en' ? 'en' : 'fa';
+    const apiErr = extractGeminiError(err, reqLang);
     if (res.headersSent) {
       if (!res.writableEnded) {
-        res.write(`${JSON.stringify({ type: 'error', error: message })}\n`);
+        res.write(
+          `${JSON.stringify({
+            type: 'error',
+            error: apiErr.message,
+            code: apiErr.code,
+            retryAfter: apiErr.retryAfter,
+            model: apiErr.model,
+            isQuotaExceeded: apiErr.isQuotaExceeded,
+          })}\n`
+        );
         res.end();
       }
       return;
     }
-    res.status(status).json({ error: message });
+    sendErrorResponse(res, apiErr);
+  }
+});
+
+// Route 2.5: Strictly source-grounded Code Q&A endpoint
+app.post('/api/ask-code', async (req: Request, res: Response) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: 'کلید Gemini API در محیط سرور تنظیم نشده است. لطفاً Settings > Secrets را بررسی کنید.',
+      });
+      return;
+    }
+
+    const question =
+      typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
+    const language = req.body?.language === 'en' ? 'en' : 'fa';
+    const selectedModel = resolveAnalysisModel(req.body?.model);
+    const repoMap =
+      typeof req.body?.repoMap === 'string' ? req.body.repoMap.slice(0, 14000) : '';
+    const rawContextFiles = Array.isArray(req.body?.contextFiles)
+      ? req.body.contextFiles.slice(0, 16)
+      : [];
+    const rawLineCounts =
+      req.body?.fileLineCounts && typeof req.body.fileLineCounts === 'object'
+        ? (req.body.fileLineCounts as Record<string, unknown>)
+        : {};
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+
+    if (!question) {
+      res.status(400).json({
+        error: language === 'fa' ? 'لطفاً سؤال خود را وارد کنید.' : 'Please enter a question.',
+      });
+      return;
+    }
+
+    if (rawContextFiles.length === 0) {
+      res.status(400).json({
+        error:
+          language === 'fa'
+            ? 'هیچ فایلی برای بررسی ارسال نشده است. ابتدا یک پروژه باز کنید.'
+            : 'No source files were provided. Please load a project first.',
+      });
+      return;
+    }
+
+    const contextLineCounts = new Map<string, number>();
+    const validatedContextFiles: Array<{
+      filePath: string;
+      language: string;
+      lineCount: number;
+      matchedFunctions: string[];
+      numberedContent: string;
+      isExcerpt: boolean;
+    }> = [];
+
+    let totalChars = 0;
+    for (const item of rawContextFiles) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const filePath = typeof entry.filePath === 'string' ? entry.filePath.trim().slice(0, 320) : '';
+      const numberedContent =
+        typeof entry.numberedContent === 'string' ? entry.numberedContent.slice(0, 14000) : '';
+      if (!filePath || !numberedContent) continue;
+      if (totalChars + numberedContent.length > 62000) break;
+
+      const parsedLineCount = Math.max(1, Math.min(200000, Math.floor(Number(entry.lineCount) || 1)));
+      const matchedFunctions = Array.isArray(entry.matchedFunctions)
+        ? entry.matchedFunctions
+            .filter((name): name is string => typeof name === 'string')
+            .slice(0, 8)
+        : [];
+
+      contextLineCounts.set(filePath, parsedLineCount);
+      validatedContextFiles.push({
+        filePath,
+        language: typeof entry.language === 'string' ? entry.language.slice(0, 32) : 'text',
+        lineCount: parsedLineCount,
+        matchedFunctions,
+        numberedContent,
+        isExcerpt: entry.isExcerpt === true,
+      });
+      totalChars += numberedContent.length;
+    }
+
+    if (validatedContextFiles.length === 0) {
+      res.status(400).json({
+        error:
+          language === 'fa'
+            ? 'فایل معتبری برای تحلیل دریافت نشد.'
+            : 'No valid source files received for analysis.',
+      });
+      return;
+    }
+
+    // Also build a capped allowlist of real project paths from fileLineCounts
+    const allKnownLineCounts = new Map<string, number>(contextLineCounts);
+    let knownCount = 0;
+    for (const [key, val] of Object.entries(rawLineCounts)) {
+      if (knownCount >= 2000) break;
+      const cleanPath = key.trim().slice(0, 320);
+      const count = Math.floor(Number(val));
+      if (cleanPath && Number.isFinite(count) && count >= 1) {
+        if (!allKnownLineCounts.has(cleanPath)) {
+          allKnownLineCounts.set(cleanPath, Math.min(200000, count));
+        }
+        knownCount++;
+      }
+    }
+
+    const sourceBundle = validatedContextFiles
+      .map((f) => {
+        const fnHint =
+          f.matchedFunctions.length > 0 ? ` | KEY_FUNCTIONS: ${f.matchedFunctions.join(', ')}` : '';
+        const modeHint = f.isExcerpt ? ' | EXCERPT (exact 1-based line numbers)' : ' | FULL_FILE';
+        return `=== FILE: ${f.filePath} | LANG: ${f.language} | TOTAL_LINES: ${f.lineCount}${modeHint}${fnHint} ===\n${f.numberedContent}`;
+      })
+      .join('\n\n');
+
+    const historyText = rawHistory
+      .map((msg: unknown) => {
+        if (!msg || typeof msg !== 'object') return '';
+        const m = msg as Record<string, unknown>;
+        const role = m.role === 'assistant' ? 'Assistant' : 'User';
+        const content = typeof m.content === 'string' ? m.content.trim().slice(0, 700) : '';
+        return content ? `${role}: ${content}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const languageDirective =
+      language === 'fa'
+        ? 'Write "answer", each reference "reason", and "followUps" in clear, precise, natural Persian (فارسی دقیق و قابل فهم). Keep file paths, function names, struct/class names, and code snippets in their original English form wrapped in single backticks like `createContainer()`.'
+        : 'Write "answer", each reference "reason", and "followUps" in clear, precise, developer-friendly English. Keep file paths, function names, and code identifiers wrapped in single backticks.';
+
+    const systemInstruction = `You are a strictly source-grounded code architecture assistant answering questions ONLY using the provided repository files and file-path map.
+
+${languageDirective}
+
+STRICT GROUNDING RULES:
+1. Answer ONLY from the source files provided below. NEVER invent, guess, or recall file paths, function names, parameters, or line numbers from general training memory.
+2. When citing code evidence in "references", prefer files whose full/excerpted code appears in INSPECTED_SOURCE_FILES and copy the EXACT "filePath", EXACT "functionName", and EXACT 1-based "line" number shown in the numbered lines.
+3. If the answer genuinely is NOT present in the inspected source files (or only hinted at in REPO_FILE_MAP whose code wasn't opened), state that honestly in "answer" and set "notFoundInSource": true. Do NOT fabricate details.
+4. For entry-point / "where does X start?" questions, clearly trace the exact chain from the entry function to the core implementation function(s) and put the primary starting file/function FIRST in "references".
+5. Keep "answer" focused, structured, and easy to scan (2–6 crisp paragraphs or numbered points using plain text with backticks for code identifiers—no HTML).
+6. Include 2–4 concrete clickable "references" when supported by the source code, and 2–3 helpful "followUps" questions the user could ask next about this exact repository.
+7. Output ONLY valid JSON matching the exact schema.`;
+
+    const prompt = `${historyText ? `RECENT CONVERSATION:\n${historyText}\n\n` : ''}USER QUESTION:
+${question}
+
+REPO_FILE_MAP (paths present in the loaded project):
+${repoMap || validatedContextFiles.map((f) => f.filePath).join('\n')}
+
+INSPECTED_SOURCE_FILES (with exact 1-based line numbers):
+${sourceBundle}`;
+
+    const schema = {
+      type: 'object',
+      properties: {
+        answer: { type: 'string' },
+        notFoundInSource: { type: 'boolean' },
+        references: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              filePath: { type: 'string' },
+              functionName: { type: 'string' },
+              line: { type: 'integer' },
+              endLine: { type: 'integer' },
+              reason: { type: 'string' },
+            },
+            required: ['filePath', 'line', 'reason'],
+          },
+        },
+        followUps: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+      },
+      required: ['answer', 'notFoundInSource', 'references', 'followUps'],
+    };
+
+    const generationConfig = buildGenerationConfig(selectedModel);
+    const interaction = await ai.interactions.create({
+      model: selectedModel,
+      input: prompt,
+      system_instruction: systemInstruction,
+      ...(generationConfig ? { generation_config: generationConfig } : {}),
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema,
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(502).json({
+        error:
+          language === 'fa'
+            ? 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.'
+            : 'The model did not return a valid text response. Please try again.',
+      });
+      return;
+    }
+
+    let parsed: {
+      answer?: unknown;
+      notFoundInSource?: unknown;
+      references?: unknown;
+      followUps?: unknown;
+    };
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      res.status(502).json({
+        error:
+          language === 'fa'
+            ? 'ساختار پاسخ مدل ناقص بود. لطفاً سؤال را دوباره ارسال کنید.'
+            : 'The model returned malformed JSON. Please retry your question.',
+      });
+      return;
+    }
+
+    const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
+    if (!answer) {
+      res.status(502).json({
+        error:
+          language === 'fa'
+            ? 'پاسخ مدل خالی بود. لطفاً دوباره تلاش کنید.'
+            : 'The model returned an empty answer. Please try again.',
+      });
+      return;
+    }
+
+    // Server-side verification: keep ONLY real file paths present in the loaded project
+    // and clamp every line/endLine strictly within that file's real line count.
+    const seenRefs = new Set<string>();
+    const verifiedReferences: Array<{
+      filePath: string;
+      functionName?: string;
+      line: number;
+      endLine?: number;
+      reason: string;
+    }> = [];
+
+    if (Array.isArray(parsed.references)) {
+      for (const ref of parsed.references) {
+        if (!ref || typeof ref !== 'object') continue;
+        const r = ref as Record<string, unknown>;
+        const rawPath = typeof r.filePath === 'string' ? r.filePath.trim().replace(/^\.?\//, '') : '';
+        if (!rawPath) continue;
+
+        let matchedPath: string | null = null;
+        if (allKnownLineCounts.has(rawPath)) {
+          matchedPath = rawPath;
+        } else {
+          // Case-insensitive exact fallback if model differed only in casing
+          for (const candidate of allKnownLineCounts.keys()) {
+            if (candidate.toLowerCase() === rawPath.toLowerCase()) {
+              matchedPath = candidate;
+              break;
+            }
+          }
+        }
+        if (!matchedPath) continue;
+
+        const maxLines = allKnownLineCounts.get(matchedPath) || 1;
+        const line = Math.max(1, Math.min(maxLines, Math.floor(Number(r.line) || 1)));
+        const rawEnd = Number(r.endLine);
+        const endLine =
+          Number.isFinite(rawEnd) && rawEnd >= line
+            ? Math.min(maxLines, Math.floor(rawEnd))
+            : undefined;
+        const functionName =
+          typeof r.functionName === 'string' && r.functionName.trim().length > 0
+            ? r.functionName.trim().replace(/\(\)$/, '').slice(0, 120)
+            : undefined;
+        const reason = typeof r.reason === 'string' ? r.reason.trim().slice(0, 320) : '';
+
+        const dedupeKey = `${matchedPath}:${line}:${functionName || ''}`;
+        if (seenRefs.has(dedupeKey)) continue;
+        seenRefs.add(dedupeKey);
+
+        verifiedReferences.push({
+          filePath: matchedPath,
+          ...(functionName ? { functionName } : {}),
+          line,
+          ...(endLine ? { endLine } : {}),
+          reason,
+        });
+        if (verifiedReferences.length >= 8) break;
+      }
+    }
+
+    const followUps = Array.isArray(parsed.followUps)
+      ? parsed.followUps
+          .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+          .map((q) => q.trim().slice(0, 220))
+          .slice(0, 3)
+      : [];
+
+    res.json({
+      answer,
+      notFoundInSource: parsed.notFoundInSource === true,
+      references: verifiedReferences,
+      followUps,
+      analyzedFilesCount: validatedContextFiles.length,
+      analyzedFiles: validatedContextFiles.map((f) => f.filePath),
+      model: selectedModel,
+    });
+  } catch (err) {
+    const reqLang = req.body?.language === 'en' ? 'en' : 'fa';
+    const apiErr = extractGeminiError(err, reqLang);
+    sendErrorResponse(res, apiErr);
   }
 });
 
@@ -672,9 +1091,9 @@ app.post('/api/tts', async (req: Request, res: Response) => {
       mimeType: audio.mime_type || 'audio/wav',
     });
   } catch (err) {
-    console.error('TTS API error:', err);
-    const { status, message } = extractGeminiError(err);
-    res.status(status).json({ error: message });
+    const reqLang = req.body?.language === 'en' ? 'en' : 'fa';
+    const apiErr = extractGeminiError(err, reqLang);
+    sendErrorResponse(res, apiErr);
   }
 });
 
