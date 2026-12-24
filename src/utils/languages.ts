@@ -2,12 +2,15 @@ import type { CodeFile, FileTreeNode, UserPreferences } from '../types';
 
 const PREFS_KEY = 'codestory_studio_prefs_v1';
 
+export const DEFAULT_ANALYSIS_MODEL = 'gemini-helium';
+
 export const DEFAULT_PREFS: UserPreferences = {
   language: 'fa',
   voice: 'Kore',
   speechRate: 1.0,
   autoAdvance: true,
   muted: false,
+  analysisModel: DEFAULT_ANALYSIS_MODEL,
 };
 
 export function loadPreferences(): UserPreferences {
@@ -15,6 +18,8 @@ export function loadPreferences(): UserPreferences {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    const rawModel = typeof parsed.analysisModel === 'string' ? parsed.analysisModel.trim() : '';
+    const validModel = /^gemini-[a-z0-9.-]+$/i.test(rawModel) ? rawModel : DEFAULT_ANALYSIS_MODEL;
     return {
       language: parsed.language === 'en' ? 'en' : 'fa',
       voice:
@@ -27,6 +32,7 @@ export function loadPreferences(): UserPreferences {
           : 1.0,
       autoAdvance: typeof parsed.autoAdvance === 'boolean' ? parsed.autoAdvance : true,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
+      analysisModel: validModel,
     };
   } catch {
     return DEFAULT_PREFS;

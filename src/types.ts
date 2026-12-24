@@ -111,10 +111,31 @@ export interface WalkthroughResult {
   steps: WalkthroughStep[];
 }
 
+export type AnalysisStage = 'preparing' | 'calling_model' | 'generating' | 'finalizing';
+
+export interface AnalysisProgressState {
+  percent: number;
+  stage: AnalysisStage;
+  model: string;
+  elapsedSeconds: number;
+  stepsGenerated: number;
+  charsReceived: number;
+  activeFunction: string | null;
+  completedFunctions: string[];
+  functions: Array<{ name: string; filePath: string; depth: number }>;
+}
+
+export interface ModelOption {
+  id: string;
+  displayName: string;
+  recommended?: boolean;
+}
+
 export interface UserPreferences {
   language: Language;
   voice: VoiceName;
   speechRate: number;
   autoAdvance: boolean;
   muted: boolean;
+  analysisModel: string;
 }

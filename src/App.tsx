@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AnalysisProgressState,
   BottomTab,
   CodeFile,
   CollectedFunction,
@@ -20,6 +21,7 @@ import { TeacherPanel } from './components/TeacherPanel';
 import { BottomPanel } from './components/BottomPanel';
 import { ImportModal } from './components/ImportModal';
 import { SampleInputModal } from './components/SampleInputModal';
+import { SettingsModal } from './components/SettingsModal';
 
 interface PendingAnalysis {
   entryFn: DetectedFunction;
@@ -35,6 +37,7 @@ export default function App() {
   const [speechRate, setSpeechRate] = useState<number>(initialPrefs.speechRate);
   const [autoAdvance, setAutoAdvance] = useState<boolean>(initialPrefs.autoAdvance);
   const [muted, setMuted] = useState<boolean>(initialPrefs.muted);
+  const [analysisModel, setAnalysisModel] = useState<string>(initialPrefs.analysisModel);
 
   const t = TRANSLATIONS[language];
 
@@ -55,6 +58,7 @@ export default function App() {
   // Modals
   const [importModalTab, setImportModalTab] = useState<'github' | 'local' | null>(null);
   const [pendingAnalysis, setPendingAnalysis] = useState<PendingAnalysis | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
   // Walkthrough & Playback state
   const [status, setStatus] = useState<PlaybackStatus>('idle');
@@ -64,6 +68,7 @@ export default function App() {
     fnName: '',
     count: 0,
   });
+  const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgressState | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastRequest, setLastRequest] = useState<{
     entryFn: DetectedFunction;
@@ -85,8 +90,8 @@ export default function App() {
 
   // Persist user preferences
   useEffect(() => {
-    savePreferences({ language, voice, speechRate, autoAdvance, muted });
-  }, [language, voice, speechRate, autoAdvance, muted]);
+    savePreferences({ language, voice, speechRate, autoAdvance, muted, analysisModel });
+  }, [language, voice, speechRate, autoAdvance, muted, analysisModel]);
 
   // Sync document lang & dir with active language
   useEffect(() => {
@@ -356,11 +361,33 @@ export default function App() {
     t.ttsError,
   ]);
 
-  // Execute Gemini analysis for a function + its recursively gathered callees
+  // Tick elapsed timer and gentle pre-stream creep while model performs initial reasoning
+  useEffect(() => {
+    if (status !== 'analyzing') return;
+    const timer = window.setInterval(() => {
+      setAnalysisProgress((prev) => {
+        if (!prev) return prev;
+        const nextElapsed = prev.elapsedSeconds + 1;
+        // Gently advance only during initial thinking wait so progress stays alive until real stream deltas arrive
+        const nextPercent =
+          prev.stage === 'calling_model' && prev.percent < 29
+            ? Math.min(29, prev.percent + 1)
+            : prev.percent;
+        return {
+          ...prev,
+          elapsedSeconds: nextElapsed,
+          percent: nextPercent,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  // Execute Gemini analysis for a function + its recursively gathered callees with live progress
   const runExplain = useCallback(
     async (entryFn: DetectedFunction, collected: CollectedFunction[], sampleInput: string) => {
       stopAudio();
-      activeRunTokenRef.current += 1;
+      const runToken = ++activeRunTokenRef.current;
       setTeacherOpen(true);
       setBottomCollapsed(false);
       setErrorMessage(null);
@@ -369,32 +396,147 @@ export default function App() {
       setCurrentStepIndex(0);
       setAnalyzingMeta({ fnName: entryFn.name, count: Math.max(0, collected.length - 1) });
       setLastRequest({ entryFn, collected, sampleInput });
+      setAnalysisProgress({
+        percent: 8,
+        stage: 'preparing',
+        model: analysisModel,
+        elapsedSeconds: 0,
+        stepsGenerated: 0,
+        charsReceived: 0,
+        activeFunction: entryFn.name,
+        completedFunctions: [],
+        functions: collected.map((fn) => ({
+          name: fn.name,
+          filePath: fn.filePath,
+          depth: fn.depth,
+        })),
+      });
       setStatus('analyzing');
 
       try {
         const resp = await fetch('/api/explain', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/x-ndjson',
+          },
           body: JSON.stringify({
             entryFunction: entryFn.name,
             entryFile: entryFn.filePath,
             language,
+            model: analysisModel,
+            streamProgress: true,
             sampleInput,
             functions: collected,
           }),
         });
 
-        const data = (await resp.json()) as WalkthroughResult & { error?: string };
-        if (!resp.ok || !Array.isArray(data.steps) || data.steps.length === 0) {
-          setErrorMessage(data.error || 'Failed to generate walkthrough steps.');
+        const contentType = resp.headers.get('content-type') || '';
+        if (!resp.ok || !contentType.includes('application/x-ndjson') || !resp.body) {
+          const data = (await resp.json()) as WalkthroughResult & { error?: string };
+          if (activeRunTokenRef.current !== runToken) return;
+          if (!resp.ok || !Array.isArray(data.steps) || data.steps.length === 0) {
+            setErrorMessage(data.error || 'Failed to generate walkthrough steps.');
+            setStatus('error');
+            return;
+          }
+          setAnalysisProgress((prev) => (prev ? { ...prev, percent: 100 } : prev));
+          setWalkthrough(data);
+          setCurrentStepIndex(0);
+          setStatus('playing');
+          return;
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalWalkthrough: WalkthroughResult | null = null;
+        let streamError: string | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (activeRunTokenRef.current !== runToken) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            let event: {
+              type?: string;
+              stage?: AnalysisProgressState['stage'];
+              progress?: number;
+              model?: string;
+              charsReceived?: number;
+              stepsGenerated?: number;
+              activeFunction?: string;
+              completedFunctions?: string[];
+              data?: WalkthroughResult;
+              error?: string;
+            };
+            try {
+              event = JSON.parse(trimmed);
+            } catch {
+              continue;
+            }
+
+            if (event.type === 'error') {
+              streamError = event.error || 'Failed to generate walkthrough steps.';
+            } else if (event.type === 'result' && event.data) {
+              finalWalkthrough = event.data;
+              setAnalysisProgress((prev) => (prev ? { ...prev, percent: 100, stage: 'finalizing' } : prev));
+            } else if (event.type === 'stage' || event.type === 'progress') {
+              setAnalysisProgress((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  percent:
+                    typeof event.progress === 'number'
+                      ? Math.max(prev.percent, Math.min(99, event.progress))
+                      : prev.percent,
+                  stage: event.stage || prev.stage,
+                  model: event.model || prev.model,
+                  charsReceived:
+                    typeof event.charsReceived === 'number'
+                      ? event.charsReceived
+                      : prev.charsReceived,
+                  stepsGenerated:
+                    typeof event.stepsGenerated === 'number'
+                      ? event.stepsGenerated
+                      : prev.stepsGenerated,
+                  activeFunction: event.activeFunction ?? prev.activeFunction,
+                  completedFunctions: Array.isArray(event.completedFunctions)
+                    ? event.completedFunctions
+                    : prev.completedFunctions,
+                };
+              });
+            }
+          }
+        }
+
+        if (activeRunTokenRef.current !== runToken) return;
+
+        if (streamError) {
+          setErrorMessage(streamError);
+          setStatus('error');
+          return;
+        }
+        if (!finalWalkthrough || !Array.isArray(finalWalkthrough.steps) || finalWalkthrough.steps.length === 0) {
+          setErrorMessage('Failed to generate walkthrough steps.');
           setStatus('error');
           return;
         }
 
-        setWalkthrough(data);
+        setWalkthrough(finalWalkthrough);
         setCurrentStepIndex(0);
         setStatus('playing');
       } catch {
+        if (activeRunTokenRef.current !== runToken) return;
         setErrorMessage(
           language === 'fa'
             ? 'ارتباط با سرور برای تحلیل کد برقرار نشد. لطفاً دوباره تلاش کنید.'
@@ -403,7 +545,7 @@ export default function App() {
         setStatus('error');
       }
     },
-    [language, stopAudio]
+    [language, analysisModel, stopAudio]
   );
 
   // Clicking the green Play button on a function in the editor gutter
@@ -524,6 +666,7 @@ export default function App() {
       if (e.key === 'Escape') {
         setImportModalTab(null);
         setPendingAnalysis(null);
+        setSettingsOpen(false);
         return;
       }
 
@@ -557,6 +700,7 @@ export default function App() {
         onToggleLanguage={(lang) => setLanguage(lang)}
         onVoiceChange={(v) => setVoice(v)}
         onOpenImport={() => setImportModalTab('github')}
+        onOpenSettings={() => setSettingsOpen(true)}
         onToggleSidebar={() => setSidebarOpen((p) => !p)}
         onToggleTeacher={() => setTeacherOpen((p) => !p)}
         sidebarOpen={sidebarOpen}
@@ -648,6 +792,7 @@ export default function App() {
               activeStep={activeStep}
               analyzingFnName={analyzingMeta.fnName}
               analyzingCount={analyzingMeta.count}
+              analysisProgress={analysisProgress}
               errorMessage={errorMessage}
               ttsLoading={ttsLoading}
               ttsSpeaking={ttsSpeaking}
@@ -701,6 +846,17 @@ export default function App() {
             setDefaultSampleInput(input);
             void runExplain(entryFn, collected, input);
           }}
+        />
+      )}
+
+      {/* Server Connection & Model Settings Modal */}
+      {settingsOpen && (
+        <SettingsModal
+          t={t}
+          language={language}
+          activeModel={analysisModel}
+          onSaveModel={(modelId) => setAnalysisModel(modelId)}
+          onClose={() => setSettingsOpen(false)}
         />
       )}
     </div>

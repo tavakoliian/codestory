@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Code2, Eye, FileCode2, FolderInput, Github, Pencil, Play, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Eye,
+  FileCode2,
+  FolderInput,
+  Github,
+  Pencil,
+  Play,
+  X,
+} from 'lucide-react';
 import type { CodeFile, DetectedFunction, WalkthroughStep } from '../types';
 import type { Translations } from '../i18n/translations';
 import { getFileBadge } from '../utils/languages';
 import { getTokenClassName, tokenizeLine } from '../utils/syntaxHighlighter';
+import { computeFoldRanges, computeHiddenLines } from '../utils/codeFolding';
 
 interface CodeEditorProps {
   t: Translations;
@@ -36,6 +48,7 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const [editMode, setEditMode] = useState(false);
   const [hoveredLine, setHoveredLine] = useState<number | null>(null);
+  const [foldedByFile, setFoldedByFile] = useState<Map<string, Set<number>>>(() => new Map());
   const activeLineRef = useRef<HTMLDivElement | null>(null);
 
   const lines = useMemo(
@@ -51,10 +64,73 @@ export function CodeEditor({
     return map;
   }, [activeFileFunctions]);
 
+  const foldRanges = useMemo(
+    () =>
+      activeFile
+        ? computeFoldRanges(activeFile.content, activeFile.language, activeFileFunctions)
+        : new Map<number, number>(),
+    [activeFile, activeFileFunctions]
+  );
+
+  const activeFoldedStarts = useMemo(() => {
+    if (!activeFile) return new Set<number>();
+    const raw = foldedByFile.get(activeFile.path);
+    if (!raw || raw.size === 0) return new Set<number>();
+    const valid = new Set<number>();
+    for (const start of raw) {
+      if (foldRanges.has(start)) valid.add(start);
+    }
+    return valid;
+  }, [activeFile, foldedByFile, foldRanges]);
+
+  const hiddenLines = useMemo(
+    () => computeHiddenLines(foldRanges, activeFoldedStarts),
+    [foldRanges, activeFoldedStarts]
+  );
+
+  const toggleFold = (startLine: number) => {
+    if (!activeFile) return;
+    setFoldedByFile((prev) => {
+      const next = new Map(prev);
+      const current = new Set(next.get(activeFile.path) || []);
+      if (current.has(startLine)) {
+        current.delete(startLine);
+      } else {
+        current.add(startLine);
+      }
+      next.set(activeFile.path, current);
+      return next;
+    });
+  };
+
   const activeLineNumber =
     activeStep && activeFile && activeStep.filePath === activeFile.path
       ? activeStep.line
       : null;
+
+  // Auto-unfold any block containing the active walkthrough line so highlights are always visible
+  useEffect(() => {
+    if (!activeFile || activeLineNumber === null) return;
+    const raw = foldedByFile.get(activeFile.path);
+    if (!raw || raw.size === 0) return;
+
+    const toOpen: number[] = [];
+    for (const start of raw) {
+      const end = foldRanges.get(start);
+      if (end && activeLineNumber > start && activeLineNumber <= end) {
+        toOpen.push(start);
+      }
+    }
+    if (toOpen.length === 0) return;
+
+    setFoldedByFile((prev) => {
+      const next = new Map(prev);
+      const updated = new Set(next.get(activeFile.path) || []);
+      for (const s of toOpen) updated.delete(s);
+      next.set(activeFile.path, updated);
+      return next;
+    });
+  }, [activeFile, activeLineNumber, foldRanges, foldedByFile]);
 
   const activeFnRange = useMemo(() => {
     if (!activeStep || !activeFile || activeStep.filePath !== activeFile.path) return null;
@@ -238,13 +314,20 @@ export function CodeEditor({
       ) : (
         <div
           dir="ltr"
-          className="flex-1 overflow-auto py-3 code-font text-[13px] leading-[1.68]"
+          className="group/editor flex-1 overflow-auto py-3 code-font text-[13px] leading-[1.68]"
           data-testid="code-editor-lines"
         >
           <div className="min-w-max">
             {lines.map((lineText, idx) => {
               const lineNum = idx + 1;
+              if (hiddenLines.has(lineNum)) return null;
+
               const fn = functionByStartLine.get(lineNum);
+              const foldEndLine = foldRanges.get(lineNum);
+              const canFold = foldEndLine !== undefined;
+              const isFolded = canFold && activeFoldedStarts.has(lineNum);
+              const foldedCount = isFolded ? foldEndLine - lineNum : 0;
+
               const isActiveLine = activeLineNumber === lineNum;
               const isInsideActiveFn =
                 activeFnRange !== null &&
@@ -278,10 +361,10 @@ export function CodeEditor({
                       : 'hover:bg-[#161E29]/60'
                   }`}
                 >
-                  {/* Gutter: Green Play button on function hover/focus + line number */}
+                  {/* Gutter: Green Play button + line number + compact IDE fold chevron */}
                   <div
                     dir="ltr"
-                    className="w-[78px] shrink-0 flex items-center justify-end gap-2 pr-3 pl-1 select-none"
+                    className="w-[92px] shrink-0 flex items-center justify-end gap-1.5 pr-2 pl-1 select-none"
                   >
                     {fn ? (
                       <button
@@ -325,6 +408,29 @@ export function CodeEditor({
                     >
                       {lineNum}
                     </span>
+
+                    {canFold ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleFold(lineNum)}
+                        aria-label={isFolded ? `Expand lines ${lineNum}-${foldEndLine}` : `Collapse lines ${lineNum}-${foldEndLine}`}
+                        aria-expanded={!isFolded}
+                        data-testid={`fold-line-${lineNum}`}
+                        className={`inline-flex items-center justify-center w-4 h-4 shrink-0 rounded transition-opacity duration-150 cursor-pointer focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${
+                          isFolded
+                            ? 'opacity-100 text-sky-300 hover:bg-[#1E2A3A]'
+                            : 'opacity-0 group-hover/editor:opacity-65 group-hover:opacity-100 text-[#8B98AB] hover:text-[#E6EDF3] hover:bg-[#1E2A3A]'
+                        }`}
+                      >
+                        {isFolded ? (
+                          <ChevronRight className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="w-4 shrink-0" aria-hidden="true" />
+                    )}
                   </div>
 
                   {/* Syntax-highlighted code tokens */}
@@ -337,6 +443,16 @@ export function CodeEditor({
                           {tok.value}
                         </span>
                       ))
+                    )}
+                    {isFolded && (
+                      <button
+                        type="button"
+                        onClick={() => toggleFold(lineNum)}
+                        title={`Show ${foldedCount} hidden lines`}
+                        className="ms-1.5 inline-flex items-center px-1.5 py-0 rounded bg-[#1B2432] hover:bg-[#263448] border border-[#2D3B4F] text-[10px] text-[#9AA7B8] hover:text-[#E6EDF3] leading-4 align-middle cursor-pointer"
+                      >
+                        ⋯ {foldedCount}
+                      </button>
                     )}
                     {isActiveLine && activeStep && (
                       <span

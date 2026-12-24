@@ -78,6 +78,33 @@ export interface Translations {
   eventLabels: Record<StepEventType, string>;
   voiceDescriptions: Record<string, string>;
   retry: string;
+  settingsBtn: string;
+  settingsTitle: string;
+  settingsKeyLabel: string;
+  settingsKeyConfigured: string;
+  settingsKeyMissing: string;
+  settingsKeyNote: string;
+  testConnectionBtn: string;
+  testingConnection: string;
+  connectionSuccess: (latencyMs: number, count: number) => string;
+  modelsListLabel: string;
+  modelsListHint: string;
+  modelsNotLoaded: string;
+  activeModelLabel: string;
+  recommendedBadge: string;
+  saveSettings: string;
+  analysisStages: {
+    preparing: string;
+    calling_model: string;
+    generating: string;
+    finalizing: string;
+  };
+  stepsGeneratedLabel: (n: number) => string;
+  functionsQueueLabel: (done: number, total: number) => string;
+  processingLabel: string;
+  queuedLabel: string;
+  doneLabel: string;
+  elapsedLabel: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -176,6 +203,35 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       Zephyr: 'Zephyr — نرم و روان',
     },
     retry: 'تلاش مجدد',
+    settingsBtn: 'تنظیمات',
+    settingsTitle: 'تنظیمات اتصال و مدل Gemini',
+    settingsKeyLabel: 'کلید API سرور (GEMINI_API_KEY)',
+    settingsKeyConfigured: 'تنظیم‌شده روی سرور',
+    settingsKeyMissing: 'تنظیم‌نشده روی سرور',
+    settingsKeyNote:
+      'برای حفظ ایمنی برنامه، کلید API فقط سمت سرور (در پنل Settings > Secrets یا فایل .env پروژه با نام GEMINI_API_KEY) نگهداری می‌شود و در مرورگر قابل ویرایش یا نمایش نیست.',
+    testConnectionBtn: 'تست اتصال و دریافت مدل‌ها',
+    testingConnection: 'در حال بررسی اتصال...',
+    connectionSuccess: (latencyMs, count) =>
+      `اتصال برقرار شد (${latencyMs}ms) — ${count} مدل در دسترس دریافت شد.`,
+    modelsListLabel: 'مدل تحلیل کد',
+    modelsListHint: 'پس از تست موفق اتصال، می‌توانید مدل دلخواهتان را از لیست واقعی حساب انتخاب کنید.',
+    modelsNotLoaded: 'برای مشاهده لیست مدل‌های فعال، روی «تست اتصال و دریافت مدل‌ها» کلیک کنید.',
+    activeModelLabel: 'مدل فعلی',
+    recommendedBadge: 'پیشنهادی',
+    saveSettings: 'ذخیره تنظیمات',
+    analysisStages: {
+      preparing: 'آماده‌سازی و بسته‌بندی زنجیره توابع...',
+      calling_model: 'ارسال به مدل و تفکر اولیه روی ساختار کد...',
+      generating: 'در حال نوشتن سناریو خط‌به‌خط...',
+      finalizing: 'در حال ساخت نمودار فراخوانی و نهایی‌سازی...',
+    },
+    stepsGeneratedLabel: (n) => `${n} گام تولید شده`,
+    functionsQueueLabel: (done, total) => `توابع در حال بررسی (${done}/${total})`,
+    processingLabel: 'در حال پردازش',
+    queuedLabel: 'در صف',
+    doneLabel: 'بررسی شد',
+    elapsedLabel: 'زمان سپری‌شده',
   },
   en: {
     appName: 'CodeStory Studio',
@@ -272,5 +328,34 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       Zephyr: 'Zephyr — Soft & Smooth',
     },
     retry: 'Retry',
+    settingsBtn: 'Settings',
+    settingsTitle: 'Gemini Connection & Model Settings',
+    settingsKeyLabel: 'Server API Key (GEMINI_API_KEY)',
+    settingsKeyConfigured: 'Configured on server',
+    settingsKeyMissing: 'Not configured on server',
+    settingsKeyNote:
+      'The API key is managed strictly on the server (via Settings > Secrets or GEMINI_API_KEY in your local .env file) and is not shown or edited in the browser.',
+    testConnectionBtn: 'Test Connection & Load Models',
+    testingConnection: 'Testing connection...',
+    connectionSuccess: (latencyMs, count) =>
+      `Connected (${latencyMs}ms) — ${count} available models loaded.`,
+    modelsListLabel: 'Code Analysis Model',
+    modelsListHint: 'After a successful connection test, pick any available model from the live list.',
+    modelsNotLoaded: 'Click "Test Connection & Load Models" to fetch live models from your account.',
+    activeModelLabel: 'Active model',
+    recommendedBadge: 'Recommended',
+    saveSettings: 'Save Settings',
+    analysisStages: {
+      preparing: 'Preparing and bundling call-chain functions...',
+      calling_model: 'Sending code bundle and reasoning through structure...',
+      generating: 'Generating line-by-line walkthrough steps...',
+      finalizing: 'Building call graph and finalizing lesson...',
+    },
+    stepsGeneratedLabel: (n) => `${n} steps generated`,
+    functionsQueueLabel: (done, total) => `Functions being analyzed (${done}/${total})`,
+    processingLabel: 'Processing',
+    queuedLabel: 'Queued',
+    doneLabel: 'Done',
+    elapsedLabel: 'Elapsed',
   },
 };

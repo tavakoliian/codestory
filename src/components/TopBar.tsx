@@ -1,4 +1,4 @@
-import { FolderOpen, Globe, PanelLeft, PanelRight, Volume2 } from 'lucide-react';
+import { FolderOpen, Globe, PanelLeft, PanelRight, Settings, Volume2 } from 'lucide-react';
 import type { Language, VoiceName } from '../types';
 import type { Translations } from '../i18n/translations';
 
@@ -10,6 +10,7 @@ interface TopBarProps {
   onToggleLanguage: (lang: Language) => void;
   onVoiceChange: (voice: VoiceName) => void;
   onOpenImport: () => void;
+  onOpenSettings: () => void;
   onToggleSidebar: () => void;
   onToggleTeacher: () => void;
   sidebarOpen: boolean;
@@ -26,6 +27,7 @@ export function TopBar({
   onToggleLanguage,
   onVoiceChange,
   onOpenImport,
+  onOpenSettings,
   onToggleSidebar,
   onToggleTeacher,
   sidebarOpen,
@@ -128,6 +130,18 @@ export function TopBar({
             EN
           </button>
         </div>
+
+        <button
+          type="button"
+          dir={language === 'fa' ? 'rtl' : 'ltr'}
+          onClick={onOpenSettings}
+          aria-label={t.settingsBtn}
+          title={t.settingsBtn}
+          className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#C4CEDB] bg-[#141B24] hover:text-[#E6EDF3] hover:bg-[#1B2432] border border-[#232C3A] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Settings className="w-3.5 h-3.5 text-[#9AA7B8]" />
+          <span className="hidden sm:inline">{t.settingsBtn}</span>
+        </button>
 
         <button
           type="button"

@@ -27,6 +27,73 @@ const audioAi = new GoogleGenAI({
 });
 
 const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+const DEFAULT_ANALYSIS_MODEL = 'gemini-helium';
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+
+const RECOMMENDED_MODEL_ORDER = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+];
+
+const BUILTIN_ALLOWED_MODELS = new Set([
+  ...RECOMMENDED_MODEL_ORDER,
+  'gemini-4-helium',
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-pro-preview',
+]);
+
+const DEPRECATED_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-pro',
+  'gemini-2.0-flash-thinking',
+  'lyria-realtime-exp',
+]);
+
+const NON_TEXT_MODEL_KEYWORDS = [
+  'tts',
+  'image',
+  'banana',
+  'transcribe',
+  'lyria',
+  'computer-use',
+  'embedding',
+  'customtools',
+  'live',
+  'omni',
+  'genie',
+  'veo',
+  'imagen',
+  'robotics',
+  'decision',
+  'aqa',
+];
+
+const verifiedModelIds = new Set<string>(BUILTIN_ALLOWED_MODELS);
+
+function isSupportedTextModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  if (!lower.startsWith('gemini-')) return false;
+  if (DEPRECATED_MODELS.has(lower)) return false;
+  if (lower.startsWith('gemini-1.5-') || lower.startsWith('gemini-2.0-')) return false;
+  if (NON_TEXT_MODEL_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  return /^gemini-[a-z0-9.-]+$/i.test(modelId);
+}
+
+function resolveAnalysisModel(requested: unknown): string {
+  if (typeof requested !== 'string') return DEFAULT_ANALYSIS_MODEL;
+  const clean = requested.trim().replace(/^models\//, '');
+  if (!isSupportedTextModel(clean)) return DEFAULT_ANALYSIS_MODEL;
+  if (!verifiedModelIds.has(clean)) return DEFAULT_ANALYSIS_MODEL;
+  return clean;
+}
 
 function extractGeminiError(err: unknown): { status: number; message: string } {
   const fallback = 'Unexpected server error while calling Gemini API.';
@@ -75,6 +142,76 @@ app.post('/api/github/import', async (req: Request, res: Response) => {
   }
 });
 
+// Route 1.5: Read-only server API key & default model status (never exposes key value)
+app.get('/api/settings/status', (_req: Request, res: Response) => {
+  res.json({
+    keyConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
+    defaultModel: DEFAULT_ANALYSIS_MODEL,
+    ttsModel: DEFAULT_TTS_MODEL,
+  });
+});
+
+// Route 1.6: Test server-side Gemini connection and list available text/code models
+app.post('/api/settings/test', async (_req: Request, res: Response) => {
+  if (!process.env.GEMINI_API_KEY || !process.env.GEMINI_API_KEY.trim()) {
+    res.status(400).json({
+      ok: false,
+      keyConfigured: false,
+      error:
+        'کلید GEMINI_API_KEY روی سرور تنظیم نشده است. لطفاً آن را در Settings > Secrets یا فایل .env پروژه تنظیم کنید.',
+    });
+    return;
+  }
+
+  const startedAt = Date.now();
+  try {
+    const pager = await ai.models.list({ config: { pageSize: 100 } });
+    const seen = new Set<string>();
+    const models: Array<{ id: string; displayName: string; recommended: boolean }> = [];
+
+    for await (const model of pager) {
+      const id = String(model.name || '').replace(/^models\//, '').trim();
+      if (!id || seen.has(id)) continue;
+      const actions = Array.isArray(model.supportedActions) ? model.supportedActions : [];
+      if (actions.length > 0 && !actions.includes('generateContent')) continue;
+      if (!isSupportedTextModel(id)) continue;
+
+      seen.add(id);
+      verifiedModelIds.add(id);
+      models.push({
+        id,
+        displayName: model.displayName || id,
+        recommended: RECOMMENDED_MODEL_ORDER.includes(id),
+      });
+    }
+
+    models.sort((a, b) => {
+      const aIdx = RECOMMENDED_MODEL_ORDER.indexOf(a.id);
+      const bIdx = RECOMMENDED_MODEL_ORDER.indexOf(b.id);
+      if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
+      if (aIdx !== -1) return -1;
+      if (bIdx !== -1) return 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+    res.json({
+      ok: true,
+      keyConfigured: true,
+      latencyMs: Date.now() - startedAt,
+      defaultModel: DEFAULT_ANALYSIS_MODEL,
+      models,
+    });
+  } catch (err) {
+    console.error('Settings test error:', err);
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({
+      ok: false,
+      keyConfigured: true,
+      error: message,
+    });
+  }
+});
+
 // Route 2: Gemini line-by-line patient teacher walkthrough generator
 app.post('/api/explain', async (req: Request, res: Response) => {
   try {
@@ -88,6 +225,7 @@ app.post('/api/explain', async (req: Request, res: Response) => {
     const entryFunction = typeof req.body?.entryFunction === 'string' ? req.body.entryFunction.trim() : '';
     const entryFile = typeof req.body?.entryFile === 'string' ? req.body.entryFile.trim() : '';
     const language = req.body?.language === 'en' ? 'en' : 'fa';
+    const selectedModel = resolveAnalysisModel(req.body?.model);
     const sampleInput = typeof req.body?.sampleInput === 'string' ? req.body.sampleInput.trim().slice(0, 1500) : '';
     const collectedFunctions = Array.isArray(req.body?.functions) ? req.body.functions.slice(0, 18) : [];
 
@@ -257,8 +395,69 @@ Trace this execution step by step with complete variable states, call stack fram
       required: ['title', 'storyOverview', 'sampleInputSummary', 'graphNodes', 'graphEdges', 'steps'],
     };
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const wantsStream =
+      req.body?.streamProgress === true ||
+      String(req.headers.accept || '').includes('application/x-ndjson');
+
+    const knownNames = new Set<string>(
+      collectedFunctions
+        .map((fn: { name?: string }) => (typeof fn?.name === 'string' ? fn.name : ''))
+        .filter(Boolean)
+    );
+
+    if (!wantsStream) {
+      const interaction = await ai.interactions.create({
+        model: selectedModel,
+        input: prompt,
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        store: false,
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.' });
+        return;
+      }
+
+      const walkthrough = JSON.parse(rawText);
+      res.json(walkthrough);
+      return;
+    }
+
+    // Streaming NDJSON progress mode for live UI feedback
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    const emit = (payload: Record<string, unknown>) => {
+      if (clientClosed || res.writableEnded) return;
+      res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    emit({
+      type: 'stage',
+      stage: 'calling_model',
+      progress: 18,
+      model: selectedModel,
+    });
+
+    const stream = await ai.interactions.create({
+      model: selectedModel,
       input: prompt,
       system_instruction: systemInstruction,
       generation_config: {
@@ -269,20 +468,108 @@ Trace this execution step by step with complete variable states, call stack fram
         mime_type: 'application/json',
         schema,
       },
+      stream: true,
       store: false,
     });
 
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      res.status(502).json({ error: 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.' });
+    let rawText = '';
+    let lastEmitAt = 0;
+    let lastReportedFn: string | null = null;
+    const discoveredOrder: string[] = [];
+    const discoveredSet = new Set<string>();
+    const estimatedTargetChars = Math.max(6000, Math.min(28000, collectedFunctions.length * 1900));
+
+    for await (const event of stream) {
+      if (clientClosed) break;
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        rawText += event.delta.text;
+
+        const now = Date.now();
+        if (now - lastEmitAt >= 180) {
+          lastEmitAt = now;
+
+          // Scan real streamed JSON for function names and generated step count
+          const fnMatches = rawText.matchAll(/"functionName"\s*:\s*"([^"]+)"/g);
+          for (const m of fnMatches) {
+            const candidate = m[1];
+            if (knownNames.has(candidate) && !discoveredSet.has(candidate)) {
+              discoveredSet.add(candidate);
+              discoveredOrder.push(candidate);
+            }
+            if (knownNames.has(candidate)) {
+              lastReportedFn = candidate;
+            }
+          }
+
+          const stepMatches = rawText.match(/"stepNumber"\s*:/g);
+          const stepsGenerated = stepMatches ? stepMatches.length : 0;
+
+          const fnCoverage = knownNames.size > 0 ? discoveredSet.size / knownNames.size : 0;
+          const charCoverage = Math.min(1, rawText.length / estimatedTargetChars);
+          const progress = Math.min(
+            93,
+            Math.max(30, Math.round(30 + Math.max(charCoverage * 0.72 + fnCoverage * 0.28, charCoverage) * 63))
+          );
+
+          const completedFunctions =
+            discoveredOrder.length > 1
+              ? discoveredOrder.slice(0, discoveredOrder.length - 1)
+              : [];
+
+          emit({
+            type: 'progress',
+            stage: 'generating',
+            progress,
+            model: selectedModel,
+            charsReceived: rawText.length,
+            stepsGenerated,
+            activeFunction: lastReportedFn || discoveredOrder[discoveredOrder.length - 1] || entryFunction,
+            completedFunctions,
+          });
+        }
+      }
+    }
+
+    if (clientClosed) {
       return;
     }
 
-    const walkthrough = JSON.parse(rawText);
-    res.json(walkthrough);
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      emit({
+        type: 'error',
+        error: 'مدل پاسخ متنی معتبری برنگرداند. لطفاً دوباره تلاش کنید.',
+      });
+      res.end();
+      return;
+    }
+
+    emit({
+      type: 'stage',
+      stage: 'finalizing',
+      progress: 97,
+      model: selectedModel,
+      charsReceived: trimmed.length,
+      completedFunctions: Array.from(knownNames),
+    });
+
+    const walkthrough = JSON.parse(trimmed);
+    emit({
+      type: 'result',
+      progress: 100,
+      data: walkthrough,
+    });
+    res.end();
   } catch (err) {
     console.error('Explain API error:', err);
     const { status, message } = extractGeminiError(err);
+    if (res.headersSent) {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify({ type: 'error', error: message })}\n`);
+        res.end();
+      }
+      return;
+    }
     res.status(status).json({ error: message });
   }
 });
