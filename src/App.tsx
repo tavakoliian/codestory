@@ -41,6 +41,7 @@ export default function App() {
   // Workspace state (starts completely empty)
   const [projectName, setProjectName] = useState<string>('');
   const [files, setFiles] = useState<CodeFile[]>([]);
+  const [directories, setDirectories] = useState<string[]>([]);
   const [openTabPaths, setOpenTabPaths] = useState<string[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [defaultSampleInput, setDefaultSampleInput] = useState<string>('');
@@ -432,12 +433,14 @@ export default function App() {
     name: string,
     newFiles: CodeFile[],
     preferredEntry?: string,
-    sampleInput?: string
+    sampleInput?: string,
+    newDirectories: string[] = []
   ) => {
     stopAudio();
     activeRunTokenRef.current += 1;
     setProjectName(name);
     setFiles(newFiles);
+    setDirectories(newDirectories);
     setWalkthrough(null);
     setCurrentStepIndex(0);
     setStatus('idle');
@@ -569,6 +572,7 @@ export default function App() {
               t={t}
               language={language}
               files={files}
+              directories={directories}
               activeFilePath={activeFilePath}
               highlightedFilePath={activeStep?.filePath || null}
               functionsByFile={functionsByFile}

@@ -1,0 +1,299 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  collectFullTreeViaApi,
+  detectLanguageServer,
+  extractRepositoryFromTarEntries,
+  isLikelyBinary,
+  parseGitHubUrl,
+  parseTarEntries,
+  sanitizeRepoPath,
+  shouldIgnoreDir,
+  shouldIgnoreFile,
+  type TreeApiResponse,
+} from './githubImporter.ts';
+
+function buildTarHeader(name: string, size: number, typeFlag: string): Buffer {
+  const header = Buffer.alloc(512, 0);
+  Buffer.from(name, 'utf8').subarray(0, 100).copy(header, 0);
+  Buffer.from('0000755\0', 'ascii').copy(header, 100);
+  Buffer.from('0000000\0', 'ascii').copy(header, 108);
+  Buffer.from('0000000\0', 'ascii').copy(header, 116);
+  Buffer.from(size.toString(8).padStart(11, '0') + '\0', 'ascii').copy(header, 124);
+  Buffer.from('00000000000\0', 'ascii').copy(header, 136);
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header[156] = typeFlag.charCodeAt(0);
+  Buffer.from('ustar\0', 'ascii').copy(header, 257);
+  Buffer.from('00', 'ascii').copy(header, 263);
+
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += header[i];
+  Buffer.from(sum.toString(8).padStart(6, '0') + '\0 ', 'ascii').copy(header, 148);
+  return header;
+}
+
+function padBlock(data: Buffer): Buffer {
+  const rem = data.length % 512;
+  if (rem === 0) return data;
+  return Buffer.concat([data, Buffer.alloc(512 - rem, 0)]);
+}
+
+function buildPaxRecord(key: string, value: string): Buffer {
+  const tail = ` ${key}=${value}\n`;
+  let len = Buffer.byteLength(tail, 'utf8') + 2;
+  while (Buffer.byteLength(`${len}${tail}`, 'utf8') !== len) {
+    len = Buffer.byteLength(`${len}${tail}`, 'utf8');
+  }
+  return Buffer.from(`${len}${tail}`, 'utf8');
+}
+
+function createTarArchive(
+  items: Array<{
+    path: string;
+    type: 'file' | 'dir' | 'symlink';
+    content?: string | Buffer;
+    usePax?: boolean;
+    useGnuLongName?: boolean;
+  }>
+): Buffer {
+  const chunks: Buffer[] = [];
+
+  for (const item of items) {
+    const contentBuf =
+      item.type === 'file'
+        ? Buffer.isBuffer(item.content)
+          ? item.content
+          : Buffer.from(item.content ?? '', 'utf8')
+        : Buffer.alloc(0);
+
+    if (item.usePax) {
+      const paxData = buildPaxRecord('path', item.path);
+      chunks.push(buildTarHeader('PaxHeaders/entry', paxData.length, 'x'));
+      chunks.push(padBlock(paxData));
+    } else if (item.useGnuLongName) {
+      const longData = Buffer.from(item.path + '\0', 'utf8');
+      chunks.push(buildTarHeader('././@LongLink', longData.length, 'L'));
+      chunks.push(padBlock(longData));
+    }
+
+    const typeFlag = item.type === 'dir' ? '5' : item.type === 'symlink' ? '2' : '0';
+    chunks.push(buildTarHeader(item.path.slice(0, 99), contentBuf.length, typeFlag));
+    if (contentBuf.length > 0) {
+      chunks.push(padBlock(contentBuf));
+    }
+  }
+
+  // Two zero blocks mark end-of-archive
+  chunks.push(Buffer.alloc(1024, 0));
+  return Buffer.concat(chunks);
+}
+
+test('parseGitHubUrl handles repos, tree subpaths, and blocks invalid hosts/traversal', () => {
+  assert.deepEqual(parseGitHubUrl('https://github.com/acme/project'), {
+    owner: 'acme',
+    repo: 'project',
+    treeSegments: [],
+  });
+
+  assert.deepEqual(parseGitHubUrl('https://www.github.com/acme/project.git?tab=readme'), {
+    owner: 'acme',
+    repo: 'project',
+    treeSegments: [],
+  });
+
+  assert.deepEqual(parseGitHubUrl('https://github.com/acme/monorepo/tree/main/packages/core'), {
+    owner: 'acme',
+    repo: 'monorepo',
+    treeSegments: ['main', 'packages', 'core'],
+  });
+
+  assert.equal(parseGitHubUrl('https://evil.example.com/acme/project'), null);
+  assert.equal(parseGitHubUrl('http://127.0.0.1:8080/acme/project'), null);
+  assert.equal(parseGitHubUrl('https://github.com/acme/project/tree/main/../secret'), null);
+  assert.equal(parseGitHubUrl('javascript:alert(1)'), null);
+});
+
+test('sanitizeRepoPath normalizes valid POSIX paths and blocks traversal', () => {
+  assert.equal(sanitizeRepoPath('./src/features//auth/index.ts'), 'src/features/auth/index.ts');
+  assert.equal(sanitizeRepoPath('docs/empty/'), 'docs/empty');
+  assert.equal(sanitizeRepoPath('../escape.ts'), null);
+  assert.equal(sanitizeRepoPath('src/../../escape.ts'), null);
+  assert.equal(sanitizeRepoPath('/etc/passwd'), null);
+  assert.equal(sanitizeRepoPath('C:\\Windows\\System32'), null);
+  assert.equal(sanitizeRepoPath('bad\\path.ts'), null);
+});
+
+test('ignore filters match exact path segments instead of substrings', () => {
+  assert.equal(shouldIgnoreDir('node_modules'), true);
+  assert.equal(shouldIgnoreDir('packages/app/node_modules/react'), true);
+  assert.equal(shouldIgnoreDir('.git/hooks'), true);
+  assert.equal(shouldIgnoreDir('src/__pycache__'), true);
+
+  // Legitimate directories with similar substrings MUST NOT be dropped
+  assert.equal(shouldIgnoreDir('rebuild'), false);
+  assert.equal(shouldIgnoreDir('src/my-build/helpers'), false);
+  assert.equal(shouldIgnoreDir('src/prebuilt'), false);
+  assert.equal(shouldIgnoreDir('dist'), false);
+  assert.equal(shouldIgnoreDir('vendor/internal'), false);
+  assert.equal(shouldIgnoreDir('.github/workflows'), false);
+
+  assert.equal(shouldIgnoreFile('node_modules/lib/index.js'), true);
+  assert.equal(shouldIgnoreFile('src/rebuild/index.ts'), false);
+  assert.equal(shouldIgnoreFile('src/my-build/app.ts'), false);
+  assert.equal(shouldIgnoreFile('package-lock.json'), true);
+  assert.equal(shouldIgnoreFile('dist/bundle.min.js'), true);
+});
+
+test('binary detection skips real binaries and keeps text/extensionless code files', () => {
+  assert.equal(isLikelyBinary('assets/logo.png', Buffer.from('not really png')), true);
+  assert.equal(isLikelyBinary('data/blob.custom', Buffer.from([0x41, 0x00, 0x42])), true);
+  assert.equal(isLikelyBinary('assets/icon.svg', Buffer.from('<svg></svg>')), false);
+  assert.equal(isLikelyBinary('Dockerfile', Buffer.from('FROM node:22\n')), false);
+  assert.equal(detectLanguageServer('Dockerfile'), 'dockerfile');
+  assert.equal(detectLanguageServer('Makefile'), 'makefile');
+});
+
+test('tar parser captures deep nested directories, empty dirs, PAX long paths, GNU LongLink, and >35 files', () => {
+  const deepPaxPath =
+    'owner-repo-abc123/packages/very-long-workspace-name/src/modules/authentication/strategies/oauth2/providers/google-provider-handler.ts';
+  const gnuLongPath =
+    'owner-repo-abc123/services/billing-engine/internal/processors/subscription/renewals/schedulers/daily-renewal-worker-task.go';
+
+  const items: Array<{
+    path: string;
+    type: 'file' | 'dir' | 'symlink';
+    content?: string | Buffer;
+    usePax?: boolean;
+    useGnuLongName?: boolean;
+  }> = [
+    { path: 'owner-repo-abc123', type: 'dir' },
+    { path: 'owner-repo-abc123/src/a/b/c/d/e/f/nested.ts', type: 'file', content: 'export const deep = 1;' },
+    { path: 'owner-repo-abc123/docs/archive/empty-dir/', type: 'dir' },
+    { path: deepPaxPath, type: 'file', content: 'export function oauth() {}', usePax: true },
+    { path: gnuLongPath, type: 'file', content: 'package main\nfunc run() {}', useGnuLongName: true },
+    { path: 'owner-repo-abc123/Dockerfile', type: 'file', content: 'FROM node:22' },
+    { path: 'owner-repo-abc123/node_modules/pkg/index.js', type: 'file', content: 'ignored' },
+    { path: 'owner-repo-abc123/assets/pic.png', type: 'file', content: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]) },
+    { path: 'owner-repo-abc123/link-to-secret', type: 'symlink' },
+    { path: 'owner-repo-abc123/../escape.ts', type: 'file', content: 'evil' },
+  ];
+
+  // Add 60 files across nested directories to prove no 35-file cap exists
+  for (let i = 0; i < 60; i++) {
+    const group = Math.floor(i / 5);
+    items.push({
+      path: `owner-repo-abc123/modules/group-${group}/sub/file-${i}.ts`,
+      type: 'file',
+      content: `export const n${i} = ${i};`,
+    });
+  }
+
+  const tar = createTarArchive(items);
+  const parsedEntries = parseTarEntries(tar);
+  const extracted = extractRepositoryFromTarEntries(parsedEntries, { stripRootWrapper: true });
+
+  const filePaths = new Set(extracted.files.map((f) => f.path));
+  const dirPaths = new Set(extracted.directories);
+
+  assert.equal(extracted.stats.totalFiles, 64); // 60 + nested.ts + deepPax + gnuLong + Dockerfile
+  assert.equal(filePaths.has('src/a/b/c/d/e/f/nested.ts'), true);
+  assert.equal(
+    filePaths.has(
+      'packages/very-long-workspace-name/src/modules/authentication/strategies/oauth2/providers/google-provider-handler.ts'
+    ),
+    true
+  );
+  assert.equal(
+    filePaths.has(
+      'services/billing-engine/internal/processors/subscription/renewals/schedulers/daily-renewal-worker-task.go'
+    ),
+    true
+  );
+  assert.equal(filePaths.has('Dockerfile'), true);
+  assert.equal(filePaths.has('node_modules/pkg/index.js'), false);
+  assert.equal(filePaths.has('assets/pic.png'), false);
+  assert.equal(filePaths.has('link-to-secret'), false);
+  assert.equal(filePaths.has('../escape.ts'), false);
+
+  // Empty nested directory and deep ancestors must all be present
+  assert.equal(dirPaths.has('docs/archive/empty-dir'), true);
+  assert.equal(dirPaths.has('src/a/b/c/d/e/f'), true);
+  assert.equal(dirPaths.has('modules/group-11/sub'), true);
+  assert.equal(dirPaths.has('node_modules'), false);
+  assert.equal(extracted.stats.skippedBinary, 1);
+  assert.equal(extracted.stats.skippedIgnored, 1);
+});
+
+test('extractRepositoryFromTarEntries supports subPath scoping', () => {
+  const tar = createTarArchive([
+    { path: 'o-r-sha/packages/core/src/deep/helper.ts', type: 'file', content: 'export const ok = true;' },
+    { path: 'o-r-sha/packages/core/empty/', type: 'dir' },
+    { path: 'o-r-sha/packages/web/index.ts', type: 'file', content: 'outside' },
+  ]);
+
+  const extracted = extractRepositoryFromTarEntries(parseTarEntries(tar), {
+    subPath: 'packages/core',
+    stripRootWrapper: true,
+  });
+
+  assert.deepEqual(
+    extracted.files.map((f) => f.path),
+    ['src/deep/helper.ts']
+  );
+  assert.deepEqual(extracted.directories, ['empty', 'src', 'src/deep']);
+});
+
+test('collectFullTreeViaApi falls back to iterative BFS when recursive tree is truncated', async () => {
+  const treeMap: Record<string, TreeApiResponse> = {
+    main: {
+      truncated: false,
+      tree: [
+        { path: 'src', type: 'tree', sha: 'sha-src' },
+        { path: 'node_modules', type: 'tree', sha: 'sha-nm' },
+        { path: 'README.md', type: 'blob', size: 100 },
+      ],
+    },
+    'sha-src': {
+      truncated: false,
+      tree: [
+        { path: 'features', type: 'tree', sha: 'sha-features' },
+        { path: 'index.ts', type: 'blob', size: 50 },
+      ],
+    },
+    'sha-features': {
+      truncated: false,
+      tree: [{ path: 'auth', type: 'tree', sha: 'sha-auth' }],
+    },
+    'sha-auth': {
+      truncated: false,
+      tree: [{ path: 'login.ts', type: 'blob', size: 200 }],
+    },
+    'sha-nm': {
+      truncated: false,
+      tree: [{ path: 'huge.js', type: 'blob', size: 999 }],
+    },
+  };
+
+  const calls: string[] = [];
+  const { nodes, truncated } = await collectFullTreeViaApi(
+    async (shaOrRef, recursive) => {
+      calls.push(`${shaOrRef}:${recursive ? 'rec' : 'flat'}`);
+      if (recursive) {
+        // Simulate GitHub returning truncated: true
+        return { truncated: true, tree: [{ path: 'README.md', type: 'blob', size: 100 }] };
+      }
+      return treeMap[shaOrRef] || { tree: [] };
+    },
+    'main',
+    ''
+  );
+
+  assert.equal(truncated, false);
+  const paths = new Set(nodes.map((n) => n.path));
+  assert.equal(paths.has('src'), true);
+  assert.equal(paths.has('src/features'), true);
+  assert.equal(paths.has('src/features/auth'), true);
+  assert.equal(paths.has('src/features/auth/login.ts'), true);
+  assert.equal(paths.has('node_modules/huge.js'), false);
+  assert.equal(calls.includes('sha-nm:flat'), false);
+});

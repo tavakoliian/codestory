@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -17,6 +17,7 @@ interface FileExplorerProps {
   t: Translations;
   language: Language;
   files: CodeFile[];
+  directories?: string[];
   activeFilePath: string | null;
   highlightedFilePath?: string | null;
   functionsByFile: Map<string, DetectedFunction[]>;
@@ -28,6 +29,7 @@ export function FileExplorer({
   t,
   language,
   files,
+  directories = [],
   activeFilePath,
   highlightedFilePath,
   functionsByFile,
@@ -35,7 +37,17 @@ export function FileExplorer({
   onOpenImportTab,
 }: FileExplorerProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+
+  const workspaceKey = useMemo(
+    () => `${files.map((f) => f.path).join('\0')}\x01${directories.join('\0')}`,
+    [files, directories]
+  );
+
+  // Collapse all directories whenever a new folder or GitHub repository is loaded
+  useEffect(() => {
+    setExpandedFolders(new Set());
+  }, [workspaceKey]);
 
   const filteredFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -45,10 +57,19 @@ export function FileExplorer({
     );
   }, [files, searchQuery]);
 
-  const tree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
+  const filteredDirectories = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return directories;
+    return directories.filter((d) => d.toLowerCase().includes(q));
+  }, [directories, searchQuery]);
+
+  const tree = useMemo(
+    () => buildFileTree(filteredFiles, filteredDirectories),
+    [filteredFiles, filteredDirectories]
+  );
 
   const toggleFolder = (folderPath: string) => {
-    setCollapsedFolders((prev) => {
+    setExpandedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(folderPath)) {
         next.delete(folderPath);
@@ -63,7 +84,7 @@ export function FileExplorer({
     const paddingLeft = 10 + depth * 14;
 
     if (node.type === 'folder') {
-      const isExpanded = searchQuery.trim().length > 0 || !collapsedFolders.has(node.path);
+      const isExpanded = searchQuery.trim().length > 0 || expandedFolders.has(node.path);
       return (
         <div key={node.path}>
           <button
@@ -176,7 +197,9 @@ export function FileExplorer({
         ) : (
           <div className="px-4 py-10 text-center text-xs text-[#6E7D91] space-y-2" dir="auto">
             <FilePlus2 className="w-5 h-5 mx-auto opacity-60" />
-            <p className="leading-5">{files.length === 0 ? t.noProjectOpen : t.noFilesFound}</p>
+            <p className="leading-5">
+              {files.length === 0 && directories.length === 0 ? t.noProjectOpen : t.noFilesFound}
+            </p>
           </div>
         )}
       </div>

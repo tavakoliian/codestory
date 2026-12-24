@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { GitHubImportError, importGitHubRepository } from './server/githubImporter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,169 +27,6 @@ const audioAi = new GoogleGenAI({
 });
 
 const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-
-const ALLOWED_CODE_EXTENSIONS = new Set([
-  'ts',
-  'tsx',
-  'js',
-  'jsx',
-  'mjs',
-  'cjs',
-  'py',
-  'go',
-  'rs',
-  'java',
-  'kt',
-  'cs',
-  'c',
-  'h',
-  'cpp',
-  'hpp',
-  'php',
-  'rb',
-  'swift',
-  'sql',
-  'html',
-  'css',
-  'scss',
-  'json',
-  'yaml',
-  'yml',
-  'md',
-]);
-
-const IGNORED_PATH_SEGMENTS = [
-  'node_modules/',
-  '.git/',
-  'dist/',
-  'build/',
-  'coverage/',
-  '.next/',
-  '__pycache__/',
-  '.venv/',
-  'venv/',
-  'vendor/',
-  'target/',
-  '.idea/',
-  '.vscode/',
-];
-
-const IGNORED_FILENAMES = new Set([
-  'package-lock.json',
-  'yarn.lock',
-  'pnpm-lock.yaml',
-  'bun.lock',
-  'bun.lockb',
-  'cargo.lock',
-  'poetry.lock',
-]);
-
-function detectLanguageServer(filePath: string): string {
-  const lower = filePath.toLowerCase();
-  const ext = lower.split('.').pop() || '';
-  switch (ext) {
-    case 'ts':
-      return 'typescript';
-    case 'tsx':
-      return 'tsx';
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-      return 'javascript';
-    case 'jsx':
-      return 'jsx';
-    case 'py':
-      return 'python';
-    case 'go':
-      return 'go';
-    case 'rs':
-      return 'rust';
-    case 'java':
-      return 'java';
-    case 'kt':
-      return 'kotlin';
-    case 'cs':
-      return 'csharp';
-    case 'c':
-    case 'h':
-      return 'c';
-    case 'cpp':
-    case 'hpp':
-      return 'cpp';
-    case 'php':
-      return 'php';
-    case 'rb':
-      return 'ruby';
-    case 'swift':
-      return 'swift';
-    case 'sql':
-      return 'sql';
-    case 'html':
-      return 'html';
-    case 'css':
-    case 'scss':
-      return 'css';
-    case 'json':
-      return 'json';
-    case 'yaml':
-    case 'yml':
-      return 'yaml';
-    case 'md':
-      return 'markdown';
-    default:
-      return 'plaintext';
-  }
-}
-
-interface ParsedGitHubRepo {
-  owner: string;
-  repo: string;
-  branch?: string;
-}
-
-function parseGitHubUrl(rawUrl: string): ParsedGitHubRepo | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    return null;
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return null;
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (host !== 'github.com' && host !== 'www.github.com') {
-    return null;
-  }
-
-  const segments = parsed.pathname
-    .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (segments.length < 2) {
-    return null;
-  }
-
-  const owner = segments[0];
-  const repo = segments[1].replace(/\.git$/i, '');
-  const validName = /^[A-Za-z0-9._-]+$/;
-  if (!validName.test(owner) || !validName.test(repo)) {
-    return null;
-  }
-
-  let branch: string | undefined;
-  if (segments[2] === 'tree' && segments[3]) {
-    branch = segments[3];
-    if (!/^[A-Za-z0-9._/-]+$/.test(branch)) {
-      return null;
-    }
-  }
-
-  return { owner, repo, branch };
-}
 
 function extractGeminiError(err: unknown): { status: number; message: string } {
   const fallback = 'Unexpected server error while calling Gemini API.';
@@ -221,142 +59,17 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-// Route 1: Safe public GitHub repository importer
+// Route 1: Exhaustive recursive public GitHub repository importer
 app.post('/api/github/import', async (req: Request, res: Response) => {
   try {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
-    const parsed = parseGitHubUrl(rawUrl);
-    if (!parsed) {
-      res.status(400).json({
-        error: 'لطفاً یک لینک معتبر مخزن عمومی گیت‌هاب مانند https://github.com/owner/repo وارد کنید.',
-      });
-      return;
-    }
-
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'CodeStory-Studio',
-    };
-
-    const repoMetaResp = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
-      { headers, signal: AbortSignal.timeout(12000) }
-    );
-
-    if (repoMetaResp.status === 404) {
-      res.status(404).json({ error: 'مخزن گیت‌هاب پیدا نشد یا عمومی نیست.' });
-      return;
-    }
-    if (repoMetaResp.status === 403) {
-      res.status(429).json({ error: 'محدودیت نرخ درخواست گیت‌هاب موقتاً پر شده است. کمی بعد دوباره تلاش کنید.' });
-      return;
-    }
-    if (!repoMetaResp.ok) {
-      res.status(502).json({ error: 'دریافت اطلاعات مخزن از گیت‌هاب ناموفق بود.' });
-      return;
-    }
-
-    const repoMeta = (await repoMetaResp.json()) as { default_branch?: string; name?: string; description?: string };
-    const branch = parsed.branch || repoMeta.default_branch || 'main';
-
-    const treeResp = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-      { headers, signal: AbortSignal.timeout(15000) }
-    );
-
-    if (!treeResp.ok) {
-      res.status(502).json({ error: `دریافت فهرست فایل‌های شاخه ${branch} ناموفق بود.` });
-      return;
-    }
-
-    const treeData = (await treeResp.json()) as {
-      tree?: Array<{ path: string; type: string; size?: number }>;
-    };
-
-    const allEntries = Array.isArray(treeData.tree) ? treeData.tree : [];
-    const candidateFiles = allEntries
-      .filter((entry) => {
-        if (entry.type !== 'blob') return false;
-        if (typeof entry.size === 'number' && entry.size > 60000) return false;
-        const lower = entry.path.toLowerCase();
-        if (IGNORED_PATH_SEGMENTS.some((seg) => lower.includes(seg))) return false;
-        const baseName = lower.split('/').pop() || '';
-        if (IGNORED_FILENAMES.has(baseName)) return false;
-        if (baseName.endsWith('.min.js') || baseName.endsWith('.min.css') || baseName.endsWith('.map')) {
-          return false;
-        }
-        const ext = baseName.includes('.') ? baseName.split('.').pop() || '' : '';
-        return ALLOWED_CODE_EXTENSIONS.has(ext);
-      })
-      .sort((a, b) => {
-        const aDepth = a.path.split('/').length;
-        const bDepth = b.path.split('/').length;
-        const aSrc = a.path.startsWith('src/') || a.path.startsWith('lib/') || a.path.startsWith('app/') ? 0 : 1;
-        const bSrc = b.path.startsWith('src/') || b.path.startsWith('lib/') || b.path.startsWith('app/') ? 0 : 1;
-        if (aSrc !== bSrc) return aSrc - bSrc;
-        if (aDepth !== bDepth) return aDepth - bDepth;
-        return a.path.localeCompare(b.path);
-      })
-      .slice(0, 35);
-
-    if (candidateFiles.length === 0) {
-      res.status(400).json({ error: 'فایل کد قابل خواندن در این مخزن پیدا نشد.' });
-      return;
-    }
-
-    // Fetch raw files from raw.githubusercontent.com in small parallel batches
-    const fetchedFiles: Array<{
-      id: string;
-      path: string;
-      name: string;
-      language: string;
-      content: string;
-    }> = [];
-
-    const batchSize = 8;
-    for (let i = 0; i < candidateFiles.length; i += batchSize) {
-      const batch = candidateFiles.slice(i, i + batchSize);
-      const results = await Promise.all(
-        batch.map(async (entry) => {
-          try {
-            const encodedPath = entry.path.split('/').map(encodeURIComponent).join('/');
-            const rawResp = await fetch(
-              `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodeURIComponent(branch)}/${encodedPath}`,
-              { signal: AbortSignal.timeout(10000) }
-            );
-            if (!rawResp.ok) return null;
-            const content = await rawResp.text();
-            if (content.length > 60000) return null;
-            return {
-              id: entry.path,
-              path: entry.path,
-              name: entry.path.split('/').pop() || entry.path,
-              language: detectLanguageServer(entry.path),
-              content,
-            };
-          } catch {
-            return null;
-          }
-        })
-      );
-      for (const item of results) {
-        if (item) fetchedFiles.push(item);
-      }
-    }
-
-    if (fetchedFiles.length === 0) {
-      res.status(502).json({ error: 'دانلود محتوای فایل‌های مخزن ناموفق بود.' });
-      return;
-    }
-
-    res.json({
-      projectName: `${parsed.owner}/${parsed.repo}`,
-      branch,
-      description: repoMeta.description || '',
-      files: fetchedFiles,
-      truncated: allEntries.filter((e) => e.type === 'blob').length > candidateFiles.length,
-    });
+    const result = await importGitHubRepository(rawUrl);
+    res.json(result);
   } catch (err) {
+    if (err instanceof GitHubImportError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     console.error('GitHub import error:', err);
     res.status(500).json({ error: 'خطا در اتصال به گیت‌هاب. لطفاً دوباره تلاش کنید.' });
   }

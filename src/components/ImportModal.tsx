@@ -13,7 +13,8 @@ interface ImportModalProps {
     projectName: string,
     files: CodeFile[],
     entryFile?: string,
-    defaultSampleInput?: string
+    defaultSampleInput?: string,
+    directories?: string[]
   ) => void;
 }
 
@@ -57,12 +58,19 @@ export function ImportModal({
         error?: string;
         projectName?: string;
         files?: CodeFile[];
+        directories?: string[];
       };
-      if (!resp.ok || !data.files?.length) {
+      if (!resp.ok || (!data.files?.length && !data.directories?.length)) {
         setError(data.error || 'Import failed.');
         return;
       }
-      onProjectLoaded(data.projectName || 'github-repo', data.files);
+      onProjectLoaded(
+        data.projectName || 'github-repo',
+        data.files || [],
+        undefined,
+        undefined,
+        data.directories || []
+      );
       onClose();
     } catch {
       setError(

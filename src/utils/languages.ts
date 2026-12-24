@@ -42,10 +42,15 @@ export function savePreferences(prefs: UserPreferences): void {
 }
 
 export function detectLanguage(filePath: string): string {
-  const lower = filePath.toLowerCase();
-  const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
+  const baseName = (filePath.split('/').pop() || '').toLowerCase();
+  if (baseName === 'dockerfile' || baseName.startsWith('dockerfile.')) return 'dockerfile';
+  if (baseName === 'makefile' || baseName === 'justfile') return 'makefile';
+  if (baseName === 'gemfile' || baseName === 'rakefile') return 'ruby';
+  const ext = baseName.includes('.') ? baseName.split('.').pop() || '' : '';
   switch (ext) {
     case 'ts':
+    case 'mts':
+    case 'cts':
       return 'typescript';
     case 'tsx':
       return 'tsx';
@@ -64,13 +69,18 @@ export function detectLanguage(filePath: string): string {
     case 'java':
       return 'java';
     case 'kt':
+    case 'kts':
       return 'kotlin';
+    case 'scala':
+      return 'scala';
     case 'cs':
       return 'csharp';
     case 'c':
     case 'h':
       return 'c';
     case 'cpp':
+    case 'cc':
+    case 'cxx':
     case 'hpp':
       return 'cpp';
     case 'php':
@@ -79,19 +89,46 @@ export function detectLanguage(filePath: string): string {
       return 'ruby';
     case 'swift':
       return 'swift';
+    case 'dart':
+      return 'dart';
+    case 'lua':
+      return 'lua';
     case 'sql':
+    case 'prisma':
       return 'sql';
+    case 'graphql':
+    case 'gql':
+      return 'graphql';
     case 'html':
+    case 'htm':
+    case 'vue':
+    case 'svelte':
+    case 'astro':
+    case 'xml':
+    case 'svg':
       return 'html';
     case 'css':
     case 'scss':
+    case 'sass':
+    case 'less':
       return 'css';
     case 'json':
+    case 'jsonc':
       return 'json';
     case 'yaml':
     case 'yml':
       return 'yaml';
+    case 'toml':
+    case 'ini':
+    case 'cfg':
+    case 'conf':
+      return 'toml';
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+      return 'shell';
     case 'md':
+    case 'mdx':
       return 'markdown';
     default:
       return 'plaintext';
@@ -116,12 +153,25 @@ export function getFileBadge(language: string): { short: string; colorClass: str
       return { short: 'RS', colorClass: 'text-orange-400' };
     case 'java':
     case 'kotlin':
+    case 'scala':
       return { short: 'JV', colorClass: 'text-rose-400' };
     case 'csharp':
       return { short: 'C#', colorClass: 'text-indigo-400' };
     case 'c':
     case 'cpp':
       return { short: 'C+', colorClass: 'text-blue-400' };
+    case 'dart':
+      return { short: 'DT', colorClass: 'text-sky-300' };
+    case 'lua':
+      return { short: 'LU', colorClass: 'text-indigo-300' };
+    case 'graphql':
+      return { short: 'GQ', colorClass: 'text-pink-400' };
+    case 'shell':
+      return { short: 'SH', colorClass: 'text-emerald-300' };
+    case 'dockerfile':
+      return { short: 'DK', colorClass: 'text-sky-400' };
+    case 'makefile':
+      return { short: 'MK', colorClass: 'text-amber-300' };
     case 'json':
       return { short: '{}', colorClass: 'text-yellow-300' };
     case 'html':
@@ -130,6 +180,9 @@ export function getFileBadge(language: string): { short: string; colorClass: str
       return { short: 'CS', colorClass: 'text-sky-300' };
     case 'sql':
       return { short: 'SQ', colorClass: 'text-teal-300' };
+    case 'yaml':
+    case 'toml':
+      return { short: 'CF', colorClass: 'text-violet-300' };
     case 'markdown':
       return { short: 'MD', colorClass: 'text-slate-300' };
     default:
@@ -137,8 +190,33 @@ export function getFileBadge(language: string): { short: string; colorClass: str
   }
 }
 
-export function buildFileTree(files: CodeFile[]): FileTreeNode[] {
+export function buildFileTree(files: CodeFile[], directories: string[] = []): FileTreeNode[] {
   const root: FileTreeNode = { name: '', path: '', type: 'folder', children: [] };
+
+  const ensureFolderPath = (dirPath: string) => {
+    const parts = dirPath.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    let current = root;
+    let builtPath = '';
+    for (const part of parts) {
+      builtPath = builtPath ? `${builtPath}/${part}` : part;
+      if (!current.children) current.children = [];
+      let folder = current.children.find((c) => c.type === 'folder' && c.name === part);
+      if (!folder) {
+        folder = {
+          name: part,
+          path: builtPath,
+          type: 'folder',
+          children: [],
+        };
+        current.children.push(folder);
+      }
+      current = folder;
+    }
+  };
+
+  for (const dir of directories) {
+    ensureFolderPath(dir);
+  }
 
   const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
   for (const file of sorted) {
