@@ -1,0 +1,228 @@
+import type { CodeFile, FileTreeNode, UserPreferences } from '../types';
+
+const PREFS_KEY = 'codestory_studio_prefs_v1';
+
+export const DEFAULT_PREFS: UserPreferences = {
+  language: 'fa',
+  voice: 'Kore',
+  speechRate: 1.0,
+  autoAdvance: true,
+  muted: false,
+};
+
+export function loadPreferences(): UserPreferences {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      language: parsed.language === 'en' ? 'en' : 'fa',
+      voice:
+        parsed.voice && ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'].includes(parsed.voice)
+          ? parsed.voice
+          : 'Kore',
+      speechRate:
+        typeof parsed.speechRate === 'number' && parsed.speechRate >= 0.75 && parsed.speechRate <= 1.5
+          ? parsed.speechRate
+          : 1.0,
+      autoAdvance: typeof parsed.autoAdvance === 'boolean' ? parsed.autoAdvance : true,
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+export function savePreferences(prefs: UserPreferences): void {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function detectLanguage(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
+  switch (ext) {
+    case 'ts':
+      return 'typescript';
+    case 'tsx':
+      return 'tsx';
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+      return 'javascript';
+    case 'jsx':
+      return 'jsx';
+    case 'py':
+      return 'python';
+    case 'go':
+      return 'go';
+    case 'rs':
+      return 'rust';
+    case 'java':
+      return 'java';
+    case 'kt':
+      return 'kotlin';
+    case 'cs':
+      return 'csharp';
+    case 'c':
+    case 'h':
+      return 'c';
+    case 'cpp':
+    case 'hpp':
+      return 'cpp';
+    case 'php':
+      return 'php';
+    case 'rb':
+      return 'ruby';
+    case 'swift':
+      return 'swift';
+    case 'sql':
+      return 'sql';
+    case 'html':
+      return 'html';
+    case 'css':
+    case 'scss':
+      return 'css';
+    case 'json':
+      return 'json';
+    case 'yaml':
+    case 'yml':
+      return 'yaml';
+    case 'md':
+      return 'markdown';
+    default:
+      return 'plaintext';
+  }
+}
+
+export function getFileBadge(language: string): { short: string; colorClass: string } {
+  switch (language) {
+    case 'typescript':
+      return { short: 'TS', colorClass: 'text-sky-400' };
+    case 'tsx':
+      return { short: 'TX', colorClass: 'text-cyan-400' };
+    case 'javascript':
+      return { short: 'JS', colorClass: 'text-amber-400' };
+    case 'jsx':
+      return { short: 'JX', colorClass: 'text-amber-300' };
+    case 'python':
+      return { short: 'PY', colorClass: 'text-emerald-400' };
+    case 'go':
+      return { short: 'GO', colorClass: 'text-cyan-300' };
+    case 'rust':
+      return { short: 'RS', colorClass: 'text-orange-400' };
+    case 'java':
+    case 'kotlin':
+      return { short: 'JV', colorClass: 'text-rose-400' };
+    case 'csharp':
+      return { short: 'C#', colorClass: 'text-indigo-400' };
+    case 'c':
+    case 'cpp':
+      return { short: 'C+', colorClass: 'text-blue-400' };
+    case 'json':
+      return { short: '{}', colorClass: 'text-yellow-300' };
+    case 'html':
+      return { short: '<>', colorClass: 'text-orange-300' };
+    case 'css':
+      return { short: 'CS', colorClass: 'text-sky-300' };
+    case 'sql':
+      return { short: 'SQ', colorClass: 'text-teal-300' };
+    case 'markdown':
+      return { short: 'MD', colorClass: 'text-slate-300' };
+    default:
+      return { short: 'TX', colorClass: 'text-slate-400' };
+  }
+}
+
+export function buildFileTree(files: CodeFile[]): FileTreeNode[] {
+  const root: FileTreeNode = { name: '', path: '', type: 'folder', children: [] };
+
+  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
+  for (const file of sorted) {
+    const parts = file.path.replace(/^\/+/, '').split('/').filter(Boolean);
+    let current = root;
+    let builtPath = '';
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      builtPath = builtPath ? `${builtPath}/${part}` : part;
+      const isLast = i === parts.length - 1;
+
+      if (!current.children) current.children = [];
+
+      if (isLast) {
+        current.children.push({
+          name: part,
+          path: file.path,
+          type: 'file',
+          file,
+        });
+      } else {
+        let folder = current.children.find((c) => c.type === 'folder' && c.name === part);
+        if (!folder) {
+          folder = {
+            name: part,
+            path: builtPath,
+            type: 'folder',
+            children: [],
+          };
+          current.children.push(folder);
+        }
+        current = folder;
+      }
+    }
+  }
+
+  const sortNodes = (nodes: FileTreeNode[]): FileTreeNode[] => {
+    return nodes
+      .sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      })
+      .map((node) => ({
+        ...node,
+        children: node.children ? sortNodes(node.children) : undefined,
+      }));
+  };
+
+  return sortNodes(root.children || []);
+}
+
+export function isReadableTextExtension(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
+  const allowed = new Set([
+    'ts',
+    'tsx',
+    'js',
+    'jsx',
+    'mjs',
+    'cjs',
+    'py',
+    'go',
+    'rs',
+    'java',
+    'kt',
+    'cs',
+    'c',
+    'h',
+    'cpp',
+    'hpp',
+    'php',
+    'rb',
+    'swift',
+    'sql',
+    'html',
+    'css',
+    'scss',
+    'json',
+    'yaml',
+    'yml',
+    'md',
+    'txt',
+  ]);
+  return allowed.has(ext);
+}

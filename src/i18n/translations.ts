@@ -1,0 +1,274 @@
+import type { Language, StepEventType } from '../types';
+
+export interface Translations {
+  appName: string;
+  openProject: string;
+  explorer: string;
+  searchFiles: string;
+  uploadFolder: string;
+  uploadFiles: string;
+  githubImport: string;
+  samples: string;
+  noFilesFound: string;
+  emptyEditorTitle: string;
+  emptyEditorHint: string;
+  playFunctionTooltip: (name: string) => string;
+  editMode: string;
+  viewMode: string;
+  functionsCount: (n: number) => string;
+  teacherTitle: string;
+  teacherEmptyTitle: string;
+  teacherEmptyBody: string;
+  storyOverview: string;
+  sampleInputLabel: string;
+  whatItDoes: string;
+  whyItIsHere: string;
+  whatItIsFor: string;
+  analyzingTitle: string;
+  analyzingSubtitle: (fnName: string, count: number) => string;
+  readyStep: (current: number, total: number) => string;
+  finishedBanner: string;
+  finalResult: string;
+  timelineTitle: string;
+  bottomStackTab: string;
+  bottomGraphTab: string;
+  callStackTitle: string;
+  variablesTitle: string;
+  noTraceYet: string;
+  noVariablesYet: string;
+  noGraphYet: string;
+  changedLabel: string;
+  returnValueLabel: string;
+  play: string;
+  pause: string;
+  prevStep: string;
+  nextStep: string;
+  replayLine: string;
+  autoAdvance: string;
+  mute: string;
+  unmute: string;
+  speed: string;
+  voiceLabel: string;
+  ttsLoading: string;
+  ttsSpeaking: string;
+  ttsError: string;
+  retryAudio: string;
+  importModalTitle: string;
+  importGithubTab: string;
+  importLocalTab: string;
+  importSamplesTab: string;
+  githubUrlPlaceholder: string;
+  githubUrlHint: string;
+  importBtn: string;
+  importingBtn: string;
+  localDropTitle: string;
+  localDropHint: string;
+  chooseFolderBtn: string;
+  chooseFilesBtn: string;
+  loadSampleBtn: string;
+  close: string;
+  sampleInputModalTitle: (fnName: string) => string;
+  sampleInputModalDesc: string;
+  sampleInputPlaceholder: string;
+  collectedFunctionsLabel: (count: number) => string;
+  startAnalysisBtn: string;
+  cancel: string;
+  editSampleInput: string;
+  collapsePanel: string;
+  eventLabels: Record<StepEventType, string>;
+  voiceDescriptions: Record<string, string>;
+  retry: string;
+}
+
+export const TRANSLATIONS: Record<Language, Translations> = {
+  fa: {
+    appName: 'CodeStory Studio',
+    openProject: 'ورود پروژه',
+    explorer: 'فایل‌ها و پوشه‌ها',
+    searchFiles: 'جست‌وجوی فایل...',
+    uploadFolder: 'پوشه',
+    uploadFiles: 'فایل',
+    githubImport: 'گیت‌هاب',
+    samples: 'نمونه‌ها',
+    noFilesFound: 'فایلی با این نام پیدا نشد.',
+    emptyEditorTitle: 'یک فایل را از پنل چپ باز کنید',
+    emptyEditorHint: 'روی هر تابع یا متد که موس ببرید، دکمه Play سبز ظاهر می‌شود.',
+    playFunctionTooltip: (name) => `اجرای توضیح صوتی تابع ${name}`,
+    editMode: 'ویرایش',
+    viewMode: 'نمایش تعاملی',
+    functionsCount: (n) => `${n} تابع`,
+    teacherTitle: 'معلم صوتی جمینای',
+    teacherEmptyTitle: 'آماده توضیح خط‌به‌خط کد هستم',
+    teacherEmptyBody:
+      'روی یکی از توابع در ویرایشگر موس ببرید و روی دکمه Play سبز کلیک کنید. تمام توابع مرتبط را جمع‌آوری می‌کنم و مثل یک معلم صبور، خط‌به‌خط با صدا و انیمیشن برایتان توضیح می‌دهم.',
+    storyOverview: 'داستان کلی این کد',
+    sampleInputLabel: 'ورودی نمونه',
+    whatItDoes: 'این خط دقیقاً چیکار می‌کنه؟',
+    whyItIsHere: 'چرا این خط اینجاست؟',
+    whatItIsFor: 'برای چی استفاده می‌شه؟',
+    analyzingTitle: 'در حال تحلیل و ساخت داستان آموزشی...',
+    analyzingSubtitle: (fnName, count) => `تابع ${fnName} و ${count} تابع مرتبط در حال بررسی خط‌به‌خط هستند.`,
+    readyStep: (current, total) => `گام ${current} از ${total}`,
+    finishedBanner: 'توضیح کامل این زنجیره به پایان رسید.',
+    finalResult: 'خروجی نهایی',
+    timelineTitle: 'مسیر گام‌به‌گام اجرا',
+    bottomStackTab: 'Stack Trace و متغیرها',
+    bottomGraphTab: 'نمودار انیمیشنی فراخوانی',
+    callStackTitle: 'پشته فراخوانی (Call Stack)',
+    variablesTitle: 'متغیرها و مقادیر زنده',
+    noTraceYet: 'با زدن دکمه Play سبز روی هر تابع، پشته فراخوانی و متغیرها اینجا زنده نمایش داده می‌شوند.',
+    noVariablesYet: 'در این گام هنوز متغیری ثبت نشده است.',
+    noGraphYet: 'پس از تحلیل یک تابع، نقشه انیمیشنی فراخوانی توابع اینجا ترسیم می‌شود.',
+    changedLabel: 'تغییر یافت',
+    returnValueLabel: 'مقدار برگشتی',
+    play: 'پخش',
+    pause: 'مکث',
+    prevStep: 'گام قبلی',
+    nextStep: 'گام بعدی',
+    replayLine: 'تکرار صدا',
+    autoAdvance: 'ادامه خودکار',
+    mute: 'قطع صدا',
+    unmute: 'وصل صدا',
+    speed: 'سرعت',
+    voiceLabel: 'گوینده',
+    ttsLoading: 'در حال آماده‌سازی صدا...',
+    ttsSpeaking: 'در حال توضیح...',
+    ttsError: 'پخش صوتی این خط ناموفق بود.',
+    retryAudio: 'تلاش مجدد صدا',
+    importModalTitle: 'ورود پروژه یا مخزن کد',
+    importGithubTab: 'لینک گیت‌هاب',
+    importLocalTab: 'آپلود محلی',
+    importSamplesTab: 'پروژه‌های نمونه',
+    githubUrlPlaceholder: 'https://github.com/owner/repository',
+    githubUrlHint: 'لینک یک مخزن عمومی گیت‌هاب را وارد کنید. فایل‌های متنی کد (حداکثر ۳۵ فایل) دریافت می‌شوند.',
+    importBtn: 'دریافت مخزن',
+    importingBtn: 'در حال دریافت...',
+    localDropTitle: 'پوشه یا فایل‌های کد را اینجا رها کنید',
+    localDropHint: 'پشتیبانی از TS, JS, Python, Go, Rust, Java, C/C++, HTML, CSS, JSON',
+    chooseFolderBtn: 'انتخاب پوشه',
+    chooseFilesBtn: 'انتخاب فایل‌ها',
+    loadSampleBtn: 'باز کردن پروژه',
+    close: 'بستن',
+    sampleInputModalTitle: (fnName) => `شروع توضیح تابع ${fnName}`,
+    sampleInputModalDesc:
+      'اگر می‌خواهید اجرای کد را با ورودی دلخواه خودتان ببینید آن را بنویسید، یا با مقدار پیش‌فرض شروع کنید.',
+    sampleInputPlaceholder: 'مثلاً: cart = [{ name: "کتاب", price: 120000 }], coupon = "SAVE10"',
+    collectedFunctionsLabel: (count) => `توابع شناسایی‌شده در این زنجیره (${count})`,
+    startAnalysisBtn: 'شروع توضیح صوتی',
+    cancel: 'انصراف',
+    editSampleInput: 'تغییر ورودی',
+    collapsePanel: 'بستن پنل',
+    eventLabels: {
+      enter_function: 'ورود به تابع',
+      statement: 'اجرای دستور',
+      assign: 'تخصیص متغیر',
+      branch: 'بررسی شرط',
+      loop: 'تکرار حلقه',
+      call: 'فراخوانی تابع',
+      return: 'بازگشت مقدار',
+    },
+    voiceDescriptions: {
+      Kore: 'Kore — گرم و آرام',
+      Puck: 'Puck — روشن و پویا',
+      Charon: 'Charon — عمیق و دقیق',
+      Fenrir: 'Fenrir — استوار',
+      Zephyr: 'Zephyr — نرم و روان',
+    },
+    retry: 'تلاش مجدد',
+  },
+  en: {
+    appName: 'CodeStory Studio',
+    openProject: 'Open Project',
+    explorer: 'Explorer',
+    searchFiles: 'Search files...',
+    uploadFolder: 'Folder',
+    uploadFiles: 'Files',
+    githubImport: 'GitHub',
+    samples: 'Samples',
+    noFilesFound: 'No matching files found.',
+    emptyEditorTitle: 'Open a file from the explorer',
+    emptyEditorHint: 'Hover over any function or method to reveal the green Play button.',
+    playFunctionTooltip: (name) => `Explain function ${name} with voice`,
+    editMode: 'Edit',
+    viewMode: 'Interactive View',
+    functionsCount: (n) => `${n} fn`,
+    teacherTitle: 'Gemini Voice Teacher',
+    teacherEmptyTitle: 'Ready to explain your code line by line',
+    teacherEmptyBody:
+      'Hover over any function in the editor and click the green Play button. I will gather every connected helper function and explain each line patiently with voice and animation.',
+    storyOverview: 'Big Picture Story',
+    sampleInputLabel: 'Sample Input',
+    whatItDoes: 'What does this line do?',
+    whyItIsHere: 'Why is it here?',
+    whatItIsFor: 'What is it for?',
+    analyzingTitle: 'Analyzing code and building your lesson...',
+    analyzingSubtitle: (fnName, count) => `Tracing ${fnName} and ${count} connected functions line by line.`,
+    readyStep: (current, total) => `Step ${current} of ${total}`,
+    finishedBanner: 'Completed the full walkthrough for this call chain.',
+    finalResult: 'Final Return',
+    timelineTitle: 'Execution Timeline',
+    bottomStackTab: 'Stack Trace & Variables',
+    bottomGraphTab: 'Animated Call Graph',
+    callStackTitle: 'Call Stack',
+    variablesTitle: 'Live Variables',
+    noTraceYet: 'Click the green Play button on any function to watch frames and variables update live.',
+    noVariablesYet: 'No active variables recorded at this step yet.',
+    noGraphYet: 'Analyze a function to draw its animated call flow diagram here.',
+    changedLabel: 'Updated',
+    returnValueLabel: 'Returns',
+    play: 'Play',
+    pause: 'Pause',
+    prevStep: 'Previous',
+    nextStep: 'Next',
+    replayLine: 'Replay voice',
+    autoAdvance: 'Auto-advance',
+    mute: 'Mute',
+    unmute: 'Unmute',
+    speed: 'Speed',
+    voiceLabel: 'Voice',
+    ttsLoading: 'Synthesizing voice...',
+    ttsSpeaking: 'Speaking...',
+    ttsError: 'Voice playback failed for this step.',
+    retryAudio: 'Retry audio',
+    importModalTitle: 'Open Project or Repository',
+    importGithubTab: 'GitHub URL',
+    importLocalTab: 'Local Upload',
+    importSamplesTab: 'Sample Projects',
+    githubUrlPlaceholder: 'https://github.com/owner/repository',
+    githubUrlHint: 'Enter a public GitHub repository URL. Up to 35 readable source files will be imported.',
+    importBtn: 'Import Repository',
+    importingBtn: 'Importing...',
+    localDropTitle: 'Drop a folder or code files here',
+    localDropHint: 'Supports TS, JS, Python, Go, Rust, Java, C/C++, HTML, CSS, JSON',
+    chooseFolderBtn: 'Select Folder',
+    chooseFilesBtn: 'Select Files',
+    loadSampleBtn: 'Open Project',
+    close: 'Close',
+    sampleInputModalTitle: (fnName) => `Start walkthrough for ${fnName}`,
+    sampleInputModalDesc:
+      'Optionally customize the example input values to see how variables evolve, or start with a friendly default.',
+    sampleInputPlaceholder: 'e.g. cart = [{ name: "Book", price: 24 }], coupon = "SAVE10"',
+    collectedFunctionsLabel: (count) => `Connected functions bundled (${count})`,
+    startAnalysisBtn: 'Start Voice Walkthrough',
+    cancel: 'Cancel',
+    editSampleInput: 'Change input',
+    collapsePanel: 'Collapse panel',
+    eventLabels: {
+      enter_function: 'Enter Function',
+      statement: 'Statement',
+      assign: 'Assign Variable',
+      branch: 'Condition',
+      loop: 'Loop',
+      call: 'Function Call',
+      return: 'Return',
+    },
+    voiceDescriptions: {
+      Kore: 'Kore — Warm & Calm',
+      Puck: 'Puck — Bright & Clear',
+      Charon: 'Charon — Deep & Steady',
+      Fenrir: 'Fenrir — Grounded',
+      Zephyr: 'Zephyr — Soft & Smooth',
+    },
+    retry: 'Retry',
+  },
+};

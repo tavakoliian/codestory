@@ -1,0 +1,336 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Code2, Eye, FileCode2, Pencil, Play, X } from 'lucide-react';
+import type { CodeFile, DetectedFunction, WalkthroughStep } from '../types';
+import type { Translations } from '../i18n/translations';
+import { getFileBadge } from '../utils/languages';
+import { getTokenClassName, tokenizeLine } from '../utils/syntaxHighlighter';
+
+interface CodeEditorProps {
+  t: Translations;
+  openTabs: CodeFile[];
+  activeFile: CodeFile | null;
+  activeFileFunctions: DetectedFunction[];
+  activeStep: WalkthroughStep | null;
+  isAnalyzing: boolean;
+  onSelectTab: (filePath: string) => void;
+  onCloseTab: (filePath: string) => void;
+  onTriggerFunctionPlay: (fn: DetectedFunction) => void;
+  onUpdateFileContent: (filePath: string, content: string) => void;
+}
+
+export function CodeEditor({
+  t,
+  openTabs,
+  activeFile,
+  activeFileFunctions,
+  activeStep,
+  isAnalyzing,
+  onSelectTab,
+  onCloseTab,
+  onTriggerFunctionPlay,
+  onUpdateFileContent,
+}: CodeEditorProps) {
+  const [editMode, setEditMode] = useState(false);
+  const [hoveredLine, setHoveredLine] = useState<number | null>(null);
+  const activeLineRef = useRef<HTMLDivElement | null>(null);
+
+  const lines = useMemo(
+    () => (activeFile ? activeFile.content.split('\n') : []),
+    [activeFile]
+  );
+
+  const functionByStartLine = useMemo(() => {
+    const map = new Map<number, DetectedFunction>();
+    for (const fn of activeFileFunctions) {
+      map.set(fn.startLine, fn);
+    }
+    return map;
+  }, [activeFileFunctions]);
+
+  const activeLineNumber =
+    activeStep && activeFile && activeStep.filePath === activeFile.path
+      ? activeStep.line
+      : null;
+
+  const activeFnRange = useMemo(() => {
+    if (!activeStep || !activeFile || activeStep.filePath !== activeFile.path) return null;
+    const match = activeFileFunctions.find((fn) => fn.name === activeStep.functionName);
+    if (!match) return null;
+    return { start: match.startLine, end: match.endLine };
+  }, [activeStep, activeFile, activeFileFunctions]);
+
+  // Smoothly switch back to interactive view when AI starts walking a file
+  useEffect(() => {
+    if (activeLineNumber !== null && editMode) {
+      setEditMode(false);
+    }
+  }, [activeLineNumber, editMode]);
+
+  // Auto-scroll smoothly to active execution line
+  useEffect(() => {
+    if (activeLineNumber !== null && activeLineRef.current) {
+      activeLineRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [activeLineNumber, activeFile?.path]);
+
+  return (
+    <section
+      aria-label="Code editor"
+      className="flex-1 min-h-0 flex flex-col bg-[#0D1117] overflow-hidden"
+    >
+      {/* Editor Tab Bar */}
+      <div
+        dir="ltr"
+        className="h-9 shrink-0 flex items-center justify-between bg-[#0F141B] border-b border-[#232C3A] overflow-x-auto"
+      >
+        <div className="flex items-center h-full min-w-0" dir="ltr">
+          {openTabs.map((tab) => {
+            const isActive = activeFile?.path === tab.path;
+            const badge = getFileBadge(tab.language);
+            const isWalkingTab = activeStep?.filePath === tab.path;
+            return (
+              <div
+                key={tab.path}
+                className={`group h-full flex items-center gap-2 px-3 border-r border-[#232C3A] text-xs transition-colors shrink-0 ${
+                  isActive
+                    ? 'bg-[#0D1117] text-[#E6EDF3] border-b-2 border-b-emerald-500'
+                    : 'bg-[#0F141B] text-[#8B98AB] hover:bg-[#141B24] hover:text-[#C4CEDB]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(tab.path)}
+                  className="flex items-center gap-1.5 code-font cursor-pointer whitespace-nowrap"
+                >
+                  <span className={`text-[10px] font-semibold ${badge.colorClass}`}>
+                    {badge.short}
+                  </span>
+                  <span>{tab.name}</span>
+                  {isWalkingTab && (
+                    <span className="text-[10px] text-emerald-400" aria-label="Active trace">
+                      ▶
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCloseTab(tab.path)}
+                  aria-label={`Close ${tab.name}`}
+                  className="p-0.5 rounded hover:bg-[#232C3A] text-[#6E7D91] hover:text-[#E6EDF3] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Toggle View / Edit */}
+        {activeFile && (
+          <div className="flex items-center gap-2 px-2.5 shrink-0">
+            {activeFileFunctions.length > 0 && (
+              <span className="hidden md:inline text-[11px] text-[#6E7D91] tabular-nums whitespace-nowrap">
+                {t.functionsCount(activeFileFunctions.length)}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditMode((prev) => !prev)}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap cursor-pointer ${
+                editMode
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-[#8B98AB] hover:text-[#E6EDF3] hover:bg-[#1B2432]'
+              }`}
+            >
+              {editMode ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
+              <span>{editMode ? t.viewMode : t.editMode}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Breadcrumb bar */}
+      {activeFile && (
+        <div
+          dir="ltr"
+          className="h-7 shrink-0 px-3 flex items-center justify-between gap-2 bg-[#0D1117] border-b border-[#1A222E] text-[11px] text-[#6E7D91] code-font"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 truncate">
+            <FileCode2 className="w-3.5 h-3.5 shrink-0 text-[#6E7D91]" />
+            <span className="truncate">{activeFile.path}</span>
+            {activeStep && activeStep.filePath === activeFile.path && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span className="text-emerald-400 truncate">{activeStep.functionName}()</span>
+              </>
+            )}
+          </div>
+          {!editMode && activeFileFunctions.length > 0 && (
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              {activeFileFunctions.slice(0, 3).map((fn) => (
+                <button
+                  key={fn.id}
+                  type="button"
+                  disabled={isAnalyzing}
+                  onClick={() => onTriggerFunctionPlay(fn)}
+                  title={t.playFunctionTooltip(fn.name)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/12 hover:bg-emerald-500/25 text-emerald-300 text-[10px] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                  <span>{fn.name}()</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Code Viewport */}
+      {!activeFile ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <Code2 className="w-10 h-10 text-[#334155] mb-3" />
+          <h2 className="text-sm font-medium text-[#C4CEDB] mb-1">{t.emptyEditorTitle}</h2>
+          <p className="text-xs text-[#6E7D91] max-w-sm">{t.emptyEditorHint}</p>
+        </div>
+      ) : editMode ? (
+        <textarea
+          dir="ltr"
+          value={activeFile.content}
+          onChange={(e) => onUpdateFileContent(activeFile.path, e.target.value)}
+          spellCheck={false}
+          aria-label={`Edit ${activeFile.name}`}
+          className="flex-1 w-full p-4 bg-[#0D1117] text-[#E6EDF3] text-[13px] leading-6 code-font resize-none focus:outline-none"
+        />
+      ) : (
+        <div
+          dir="ltr"
+          className="flex-1 overflow-auto py-3 code-font text-[13px] leading-[1.68]"
+          data-testid="code-editor-lines"
+        >
+          <div className="min-w-max">
+            {lines.map((lineText, idx) => {
+              const lineNum = idx + 1;
+              const fn = functionByStartLine.get(lineNum);
+              const isActiveLine = activeLineNumber === lineNum;
+              const isInsideActiveFn =
+                activeFnRange !== null &&
+                lineNum >= activeFnRange.start &&
+                lineNum <= activeFnRange.end;
+              const isHovered = hoveredLine === lineNum;
+              const isCallLine = isActiveLine && activeStep?.eventType === 'call';
+              const isReturnLine = isActiveLine && activeStep?.eventType === 'return';
+
+              const tokens = tokenizeLine(lineText, activeFile.language);
+
+              return (
+                <div
+                  key={lineNum}
+                  ref={isActiveLine ? activeLineRef : null}
+                  onMouseEnter={() => setHoveredLine(lineNum)}
+                  onMouseLeave={() => setHoveredLine((prev) => (prev === lineNum ? null : prev))}
+                  data-line-number={lineNum}
+                  data-active-line={isActiveLine ? 'true' : undefined}
+                  className={`group relative flex items-stretch px-2 transition-colors duration-150 ${
+                    isActiveLine
+                      ? isCallLine
+                        ? 'bg-sky-500/18 animate-line-enter'
+                        : isReturnLine
+                        ? 'bg-amber-500/15 animate-line-enter'
+                        : 'bg-emerald-500/16 animate-line-enter'
+                      : isInsideActiveFn
+                      ? 'bg-[#131B26]/65'
+                      : fn && isHovered
+                      ? 'bg-emerald-500/8'
+                      : 'hover:bg-[#161E29]/60'
+                  }`}
+                >
+                  {/* Gutter: Green Play button on function hover/focus + line number */}
+                  <div
+                    dir="ltr"
+                    className="w-[78px] shrink-0 flex items-center justify-end gap-2 pr-3 pl-1 select-none"
+                  >
+                    {fn ? (
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() => onTriggerFunctionPlay(fn)}
+                        aria-label={t.playFunctionTooltip(fn.name)}
+                        title={t.playFunctionTooltip(fn.name)}
+                        data-testid={`play-fn-${fn.name}`}
+                        className={`inline-flex items-center justify-center w-6 h-5 shrink-0 rounded transition-all duration-150 cursor-pointer disabled:opacity-40 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                          isHovered || isActiveLine
+                            ? 'opacity-100 scale-100 bg-emerald-500 text-[#042117] shadow-sm shadow-emerald-500/30 hover:bg-emerald-400'
+                            : 'opacity-70 group-hover:opacity-100 scale-95 group-hover:scale-100 bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500 hover:text-[#042117]'
+                        }`}
+                      >
+                        <Play className="w-3 h-3 fill-current ml-0.5" />
+                      </button>
+                    ) : isActiveLine ? (
+                      <span
+                        className={`w-2 h-2 shrink-0 rounded-full ${
+                          isCallLine
+                            ? 'bg-sky-400'
+                            : isReturnLine
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span className="w-6 shrink-0" aria-hidden="true" />
+                    )}
+
+                    <span
+                      className={`text-[11px] tabular-nums w-7 shrink-0 text-right leading-none ${
+                        isActiveLine
+                          ? 'text-emerald-300 font-semibold'
+                          : fn
+                          ? 'text-[#8B98AB] group-hover:text-emerald-300'
+                          : 'text-[#556478] group-hover:text-[#8B98AB]'
+                      }`}
+                    >
+                      {lineNum}
+                    </span>
+                  </div>
+
+                  {/* Syntax-highlighted code tokens */}
+                  <div className="flex-1 whitespace-pre pe-6">
+                    {tokens.length === 0 ? (
+                      <span>{' '}</span>
+                    ) : (
+                      tokens.map((tok, tIdx) => (
+                        <span key={tIdx} className={getTokenClassName(tok.type)}>
+                          {tok.value}
+                        </span>
+                      ))
+                    )}
+                    {isActiveLine && activeStep && (
+                      <span
+                        className={`ms-4 text-[11px] font-sans inline-block ${
+                          isCallLine
+                            ? 'text-sky-300'
+                            : isReturnLine
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {isCallLine && activeStep.callTarget
+                          ? `↳ ${activeStep.callTarget}()`
+                          : isReturnLine && activeStep.returnValue
+                          ? `← ${activeStep.returnValue}`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

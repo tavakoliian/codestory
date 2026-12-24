@@ -1,0 +1,131 @@
+export type Language = 'fa' | 'en';
+
+export type VoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+
+export type PlaybackStatus = 'idle' | 'analyzing' | 'playing' | 'paused' | 'finished' | 'error';
+
+export type BottomTab = 'stack' | 'graph';
+
+export type StepEventType =
+  | 'enter_function'
+  | 'statement'
+  | 'assign'
+  | 'branch'
+  | 'loop'
+  | 'call'
+  | 'return';
+
+export interface CodeFile {
+  id: string;
+  path: string;
+  name: string;
+  language: string;
+  content: string;
+}
+
+export interface FileTreeNode {
+  name: string;
+  path: string;
+  type: 'folder' | 'file';
+  file?: CodeFile;
+  children?: FileTreeNode[];
+}
+
+export interface DetectedFunction {
+  id: string;
+  name: string;
+  filePath: string;
+  language: string;
+  startLine: number; // 1-based
+  endLine: number; // 1-based
+  params: string;
+  signature: string;
+  code: string;
+  calledIdentifiers: string[];
+}
+
+export interface CollectedFunction {
+  name: string;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  depth: number;
+  code: string;
+}
+
+export interface StackFrame {
+  functionName: string;
+  filePath: string;
+  line: number;
+  argsSummary: string;
+}
+
+export interface VariableState {
+  name: string;
+  type: string;
+  value: string;
+  previousValue?: string;
+  changed: boolean;
+  note?: string;
+}
+
+export interface CallGraphNode {
+  id: string;
+  functionName: string;
+  filePath: string;
+  line: number;
+  depth: number;
+  roleSummary: string;
+}
+
+export interface CallGraphEdge {
+  from: string;
+  to: string;
+  label: string;
+}
+
+export interface WalkthroughStep {
+  stepNumber: number;
+  functionName: string;
+  filePath: string;
+  line: number;
+  eventType: StepEventType;
+  actionTitle: string;
+  whatItDoes: string;
+  whyItIsHere: string;
+  whatItIsFor: string;
+  spokenScript: string;
+  callTarget?: string;
+  returnValue?: string;
+  callStack: StackFrame[];
+  variables: VariableState[];
+}
+
+export interface WalkthroughResult {
+  title: string;
+  storyOverview: string;
+  sampleInputSummary: string;
+  finalReturnValue?: string;
+  graphNodes: CallGraphNode[];
+  graphEdges: CallGraphEdge[];
+  steps: WalkthroughStep[];
+}
+
+export interface SampleProject {
+  id: string;
+  name: Record<Language, string>;
+  description: Record<Language, string>;
+  languageLabel: string;
+  entryFile: string;
+  entryFunction: string;
+  defaultSampleInput: Record<Language, string>;
+  files: CodeFile[];
+}
+
+export interface UserPreferences {
+  language: Language;
+  voice: VoiceName;
+  speechRate: number;
+  autoAdvance: boolean;
+  muted: boolean;
+}
