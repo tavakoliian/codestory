@@ -1413,6 +1413,7 @@ export default function App() {
               onJumpToReference={handleJumpToReference}
               onPlayFunction={handleTriggerFunctionPlay}
               onOpenImport={(tab) => setImportModalTab(tab)}
+              onAlert={setAppAlert}
             />
           </div>
         )}

@@ -122,6 +122,15 @@ export interface Translations {
   qaFollowUpsTitle: string;
   qaPromptHints: string[];
   qaErrorFallback: string;
+  qaVoiceStart: string;
+  qaVoiceStop: string;
+  qaVoiceCancel: string;
+  qaVoiceRecording: string;
+  qaVoiceTranscribing: string;
+  qaVoiceUnsupported: string;
+  qaVoicePermissionDenied: string;
+  qaVoiceEmpty: string;
+  qaVoiceError: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -272,6 +281,15 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       'مهم‌ترین تابع‌های پروژه کدام‌اند و چطور به هم وصل می‌شوند؟',
     ],
     qaErrorFallback: 'خطا در دریافت پاسخ از سورس‌کد. لطفاً دوباره تلاش کنید.',
+    qaVoiceStart: 'تبدیل صدا به متن',
+    qaVoiceStop: 'توقف و تبدیل به متن',
+    qaVoiceCancel: 'لغو ضبط',
+    qaVoiceRecording: 'در حال ضبط صدا...',
+    qaVoiceTranscribing: 'در حال تبدیل صدا به متن...',
+    qaVoiceUnsupported: 'مرورگر شما از ضبط صدا پشتیبانی نمی‌کند.',
+    qaVoicePermissionDenied: 'دسترسی به میکروفون رد شد. لطفاً اجازه میکروفون را در مرورگر فعال کنید.',
+    qaVoiceEmpty: 'صدای واضحی تشخیص داده نشد. لطفاً دوباره صحبت کنید.',
+    qaVoiceError: 'تبدیل صدا به متن ناموفق بود. لطفاً دوباره تلاش کنید.',
   },
   en: {
     appName: 'CodeStory Studio',
@@ -420,5 +438,14 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       'Which key functions handle the main workflow?',
     ],
     qaErrorFallback: 'Failed to answer from the source code. Please try again.',
+    qaVoiceStart: 'Voice to text',
+    qaVoiceStop: 'Stop and transcribe',
+    qaVoiceCancel: 'Cancel recording',
+    qaVoiceRecording: 'Recording audio...',
+    qaVoiceTranscribing: 'Transcribing audio...',
+    qaVoiceUnsupported: 'Audio recording is not supported in this browser.',
+    qaVoicePermissionDenied: 'Microphone permission was denied. Please allow microphone access in your browser.',
+    qaVoiceEmpty: 'No clear speech was detected. Please try again.',
+    qaVoiceError: 'Failed to transcribe audio. Please try again.',
   },
 };

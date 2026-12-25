@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AnalysisProgressState,
+  AppAlert,
   CodeQAMessage,
   CodeReference,
   DetectedFunction,
@@ -58,6 +59,7 @@ interface TeacherPanelProps {
   onJumpToReference: (ref: CodeReference) => void;
   onPlayFunction: (fn: DetectedFunction) => void;
   onOpenImport: (tab: 'github' | 'local') => void;
+  onAlert?: (alert: AppAlert) => void;
 }
 
 export function TeacherPanel({
@@ -92,6 +94,7 @@ export function TeacherPanel({
   onJumpToReference,
   onPlayFunction,
   onOpenImport,
+  onAlert,
 }: TeacherPanelProps) {
   const formatElapsed = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -194,6 +197,7 @@ export function TeacherPanel({
           onJumpToReference={onJumpToReference}
           onPlayFunction={onPlayFunction}
           onOpenImport={onOpenImport}
+          onAlert={onAlert}
         />
       ) : (
       <div className="flex-1 overflow-y-auto p-4 space-y-4">

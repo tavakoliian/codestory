@@ -1,6 +1,6 @@
 {
   "name": "CodeStory Studio",
   "description": "An interactive VS Code-style IDE and patient Gemini voice teacher that explains functions line by line with animated call graphs and live stack traces.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

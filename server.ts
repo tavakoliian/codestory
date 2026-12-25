@@ -10,6 +10,11 @@ import {
   fetchGitHubFilesBatch,
   importGitHubRepository,
 } from './server/githubImporter.ts';
+import {
+  buildTranscriptionPrompt,
+  cleanTranscriptOutput,
+  validateAudioPayload,
+} from './server/audioTranscribe.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +38,9 @@ const audioAi = new GoogleGenAI({
 const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
 const DEFAULT_ANALYSIS_MODEL = 'gemini-helium';
 const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const DEFAULT_EN_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+const DEFAULT_BILINGUAL_TRANSCRIBE_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_BILINGUAL_TRANSCRIBE_MODEL = 'gemini-helium';
 
 const RECOMMENDED_MODEL_ORDER = [
   'gemini-helium',
@@ -237,6 +245,128 @@ function sendErrorResponse(
 }
 
 const app = express();
+
+// Dedicated audio transcription route with a higher JSON cap (for up to 4 MB base64 audio)
+// mounted before the global 2 MB parser so all other endpoints keep a tight body limit.
+app.post(
+  '/api/transcribe',
+  express.json({ limit: '6mb' }),
+  async (req: Request, res: Response) => {
+    const reqLang = req.body?.language === 'en' ? 'en' : 'fa';
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({
+          error:
+            reqLang === 'fa'
+              ? 'کلید Gemini API در محیط سرور تنظیم نشده است.'
+              : 'GEMINI_API_KEY is not configured on the server.',
+          code: 'missing_api_key',
+        });
+        return;
+      }
+
+      const validation = validateAudioPayload(req.body);
+      if (!validation.ok) {
+        res.status(validation.status).json({
+          error: validation.error,
+          code: validation.code,
+        });
+        return;
+      }
+
+      const { base64, mimeType, language } = validation.value;
+      const prompt = buildTranscriptionPrompt(language);
+
+      let rawText = '';
+      let usedModel =
+        language === 'en' ? DEFAULT_EN_TRANSCRIBE_MODEL : DEFAULT_BILINGUAL_TRANSCRIBE_MODEL;
+
+      if (language === 'en') {
+        // Dedicated v1beta ASR model (~0.8s) for strict English-only transcription
+        const interaction = await audioAi.interactions.create({
+          model: DEFAULT_EN_TRANSCRIBE_MODEL,
+          input: [
+            {
+              type: 'audio',
+              data: base64,
+              mime_type: mimeType,
+            },
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+          store: false,
+        });
+        rawText = typeof interaction.output_text === 'string' ? interaction.output_text : '';
+      } else {
+        // Dynamic Persian + English code-switching requires system_instruction fidelity:
+        // gemini-3.5-flash-lite (thinking_level: minimal, temperature: 0) accurately keeps
+        // every English word in Latin script and every Persian word in Persian script
+        // without transliteration or any hardcoded word list (~4s). Fallback to gemini-helium
+        // only on transient model unavailability.
+        const runBilingual = async (model: string) => {
+          const interaction = await ai.interactions.create({
+            model,
+            system_instruction: prompt,
+            input: [
+              {
+                type: 'audio',
+                data: base64,
+                mime_type: mimeType,
+              },
+              {
+                type: 'text',
+                text: 'Transcribe this audio verbatim following every script-preservation rule.',
+              },
+            ],
+            generation_config: {
+              temperature: 0,
+              thinking_level: 'minimal',
+            },
+            store: false,
+          });
+          return typeof interaction.output_text === 'string' ? interaction.output_text : '';
+        };
+
+        try {
+          rawText = await runBilingual(DEFAULT_BILINGUAL_TRANSCRIBE_MODEL);
+          usedModel = DEFAULT_BILINGUAL_TRANSCRIBE_MODEL;
+        } catch (primaryErr) {
+          const status =
+            primaryErr && typeof primaryErr === 'object' && 'status' in primaryErr
+              ? Number((primaryErr as { status?: unknown }).status)
+              : 0;
+          const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : '';
+          const shouldFallback =
+            status === 404 ||
+            status === 503 ||
+            msg.includes('not found') ||
+            msg.includes('overloaded') ||
+            msg.includes('high demand') ||
+            msg.includes('unavailable');
+
+          if (!shouldFallback) {
+            throw primaryErr;
+          }
+          rawText = await runBilingual(FALLBACK_BILINGUAL_TRANSCRIBE_MODEL);
+          usedModel = FALLBACK_BILINGUAL_TRANSCRIBE_MODEL;
+        }
+      }
+
+      const text = cleanTranscriptOutput(rawText);
+
+      res.json({
+        text,
+        model: usedModel,
+      });
+    } catch (err) {
+      const apiErr = extractGeminiError(err, reqLang);
+      sendErrorResponse(res, apiErr);
+    }
+  }
+);
+
 app.use(express.json({ limit: '2mb' }));
 
 // Route 1: Exhaustive recursive public GitHub repository importer
