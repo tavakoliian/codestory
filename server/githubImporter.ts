@@ -21,15 +21,23 @@ export interface GitHubImportStats {
   skippedLarge: number;
   skippedIgnored: number;
   truncated: boolean;
-  source: 'tarball' | 'tree-api';
+  source: 'tarball' | 'tree-api' | 'lazy-tree';
+  mode?: 'full' | 'lazy';
+  skippedTooLargeTree?: number;
 }
+
+export type LazyFileTuple = [path: string, language: string, size: number];
 
 export interface GitHubImportResult {
   projectName: string;
+  owner: string;
+  repo: string;
   branch: string;
   subPath: string;
   description: string;
+  mode: 'full' | 'lazy';
   files: ImportedCodeFile[];
+  lazyFiles?: LazyFileTuple[];
   directories: string[];
   truncated: boolean;
   stats: GitHubImportStats;
@@ -147,7 +155,12 @@ export const DEFAULT_IMPORT_LIMITS = {
   maxTotalContentBytes: 20 * 1024 * 1024, // 20 MB total extracted source text
   maxFiles: 2500,
   maxDirectories: 5000,
+  maxLazyFiles: 60000,
+  maxLazyDirectories: 25000,
+  largeRepoSizeKbThreshold: 60 * 1024, // Skip tarball download directly when GitHub reports >60 MB
   maxTreeApiRequests: 80,
+  maxBatchFetchFiles: 20,
+  maxBatchFetchBytes: 6 * 1024 * 1024, // 6 MB total per batch request
 };
 
 export function encodePathSegments(value: string): string {
@@ -782,6 +795,149 @@ export async function collectFullTreeViaApi(
   };
 }
 
+/**
+ * Walks ONLY the path segments of `subPath` (e.g. "compiler/rustc_lexer") via non-recursive
+ * Git Trees API calls so we can fetch a single crate/folder inside a 1GB+ monorepo in 2-4 calls.
+ */
+export async function resolveSubtreeSha(
+  treeFetcher: (shaOrRef: string, recursive: boolean) => Promise<TreeApiResponse>,
+  ref: string,
+  subPath: string
+): Promise<string | null> {
+  const segments = subPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return ref;
+
+  let currentSha = ref;
+  for (const seg of segments) {
+    const resp = await treeFetcher(currentSha, false);
+    const children = Array.isArray(resp.tree) ? resp.tree : [];
+    const match = children.find((c) => c.type === 'tree' && c.path === seg && c.sha);
+    if (!match || !match.sha) {
+      return null;
+    }
+    currentSha = match.sha;
+  }
+  return currentSha;
+}
+
+/**
+ * Builds a compact metadata-only lazy index (zero file contents downloaded yet) for giant repos.
+ */
+export function buildLazyIndexFromTreeNodes(
+  nodes: TreeApiNode[],
+  subPath: string,
+  treeTruncated: boolean,
+  limits: {
+    maxLazyFiles?: number;
+    maxLazyDirectories?: number;
+    maxFileBytes?: number;
+  } = {}
+): {
+  lazyFiles: LazyFileTuple[];
+  directories: string[];
+  stats: GitHubImportStats;
+} {
+  const maxLazyFiles = limits.maxLazyFiles ?? DEFAULT_IMPORT_LIMITS.maxLazyFiles;
+  const maxLazyDirectories = limits.maxLazyDirectories ?? DEFAULT_IMPORT_LIMITS.maxLazyDirectories;
+  const maxFileBytes = limits.maxFileBytes ?? DEFAULT_IMPORT_LIMITS.maxFileBytes;
+
+  const directorySet = new Set<string>();
+  const seenFiles = new Set<string>();
+  const lazyFiles: LazyFileTuple[] = [];
+  let skippedIgnored = 0;
+  let skippedLarge = 0;
+  let skippedBinary = 0;
+  let truncated = treeTruncated;
+
+  const addParentDirs = (filePath: string) => {
+    const parts = filePath.split('/');
+    let built = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      built = built ? `${built}/${parts[i]}` : parts[i];
+      if (directorySet.has(built)) continue;
+      if (directorySet.size < maxLazyDirectories) {
+        directorySet.add(built);
+      } else {
+        truncated = true;
+        break;
+      }
+    }
+  };
+
+  for (const node of nodes) {
+    const sanitized = sanitizeRepoPath(node.path);
+    if (!sanitized) continue;
+
+    let repoPath = sanitized;
+    if (subPath) {
+      if (sanitized === subPath) continue;
+      if (!sanitized.startsWith(`${subPath}/`)) continue;
+      repoPath = sanitized.slice(subPath.length + 1);
+    }
+
+    if (node.type === 'tree') {
+      if (shouldIgnoreDir(repoPath)) {
+        skippedIgnored += 1;
+        continue;
+      }
+      if (directorySet.size < maxLazyDirectories) {
+        directorySet.add(repoPath);
+      } else {
+        truncated = true;
+      }
+      continue;
+    }
+
+    if (node.type !== 'blob') continue;
+    if (shouldIgnoreFile(repoPath)) {
+      skippedIgnored += 1;
+      continue;
+    }
+    const fileSize = typeof node.size === 'number' && node.size >= 0 ? Math.floor(node.size) : 0;
+    if (fileSize > maxFileBytes) {
+      skippedLarge += 1;
+      addParentDirs(repoPath);
+      continue;
+    }
+    if (isLikelyBinary(repoPath)) {
+      skippedBinary += 1;
+      addParentDirs(repoPath);
+      continue;
+    }
+    if (seenFiles.has(repoPath)) continue;
+    if (lazyFiles.length >= maxLazyFiles) {
+      truncated = true;
+      addParentDirs(repoPath);
+      continue;
+    }
+
+    seenFiles.add(repoPath);
+    addParentDirs(repoPath);
+    lazyFiles.push([repoPath, detectLanguageServer(repoPath), fileSize]);
+  }
+
+  lazyFiles.sort((a, b) => a[0].localeCompare(b[0]));
+  const directories = Array.from(directorySet).sort((a, b) => a.localeCompare(b));
+
+  return {
+    lazyFiles,
+    directories,
+    stats: {
+      totalFiles: lazyFiles.length,
+      totalDirectories: directories.length,
+      skippedBinary,
+      skippedLarge,
+      skippedIgnored,
+      truncated,
+      source: 'lazy-tree',
+      mode: 'lazy',
+    },
+  };
+}
+
 function isAllowedGitHubUrl(urlStr: string): boolean {
   try {
     const parsed = new URL(urlStr);
@@ -968,6 +1124,138 @@ async function fetchTarballBuffer(
   return readStreamWithLimit(resp.body, DEFAULT_IMPORT_LIMITS.maxCompressedBytes);
 }
 
+function buildGitHubHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'CodeStory-Studio',
+  };
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function isValidGitHubIdentifier(value: string): boolean {
+  if (!value || value.length > 100) return false;
+  if (value === '.' || value === '..' || value.includes('..')) return false;
+  return /^[A-Za-z0-9._-]+$/.test(value);
+}
+
+function isValidGitRef(value: string): boolean {
+  if (!value || value.length > 200) return false;
+  if (value.includes('..') || value.includes('\\') || value.includes('?') || value.includes('#')) {
+    return false;
+  }
+  if (/[\x00-\x1f\x7f]/.test(value)) return false;
+  return true;
+}
+
+export interface LazyFileFetchResult {
+  files: Array<{ path: string; language: string; content: string; size: number }>;
+  errors: Array<{ path: string; error: string }>;
+}
+
+/**
+ * Fetches 1..N file contents on demand from raw.githubusercontent.com (consumes ZERO GitHub REST API quota).
+ */
+export async function fetchGitHubFilesBatch(params: {
+  owner: string;
+  repo: string;
+  ref: string;
+  subPath?: string;
+  paths: string[];
+}): Promise<LazyFileFetchResult> {
+  const owner = String(params.owner || '').trim();
+  const repo = String(params.repo || '').trim();
+  const ref = String(params.ref || '').trim();
+  const rawSubPath = typeof params.subPath === 'string' ? params.subPath.trim() : '';
+  let subPath = '';
+  if (rawSubPath) {
+    const cleanSub = sanitizeRepoPath(rawSubPath);
+    if (!cleanSub) {
+      throw new GitHubImportError(400, 'مسیر زیرپوشه مخزن معتبر نیست.');
+    }
+    subPath = cleanSub;
+  }
+
+  if (!isValidGitHubIdentifier(owner) || !isValidGitHubIdentifier(repo) || !isValidGitRef(ref)) {
+    throw new GitHubImportError(400, 'مشخصات مخزن گیت‌هاب معتبر نیست.');
+  }
+
+  const rawPaths = Array.isArray(params.paths) ? params.paths : [];
+  const uniquePaths: string[] = [];
+  const seen = new Set<string>();
+  for (const p of rawPaths) {
+    if (uniquePaths.length >= DEFAULT_IMPORT_LIMITS.maxBatchFetchFiles) break;
+    if (typeof p !== 'string') continue;
+    const clean = sanitizeRepoPath(p);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    uniquePaths.push(clean);
+  }
+
+  if (uniquePaths.length === 0) {
+    throw new GitHubImportError(400, 'مسیر معتبری برای دریافت فایل ارسال نشده است.');
+  }
+
+  const encodedRef = encodePathSegments(ref);
+  const files: Array<{ path: string; language: string; content: string; size: number }> = [];
+  const errors: Array<{ path: string; error: string }> = [];
+  let totalBytes = 0;
+
+  const settled = await Promise.all(
+    uniquePaths.map(async (filePath) => {
+      try {
+        const remotePath = subPath ? `${subPath}/${filePath}` : filePath;
+        const encodedPath = encodePathSegments(remotePath);
+        const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodedRef}/${encodedPath}`;
+        const resp = await safeGitHubFetch(url, {
+          headers: { 'User-Agent': 'CodeStory-Studio' },
+          timeoutMs: 15000,
+        });
+        if (resp.status === 404) {
+          return { path: filePath, error: 'فایل در مخزن پیدا نشد.' };
+        }
+        if (!resp.ok) {
+          return { path: filePath, error: `خطا در دریافت فایل (HTTP ${resp.status}).` };
+        }
+        const buf = await readStreamWithLimit(resp.body, DEFAULT_IMPORT_LIMITS.maxFileBytes);
+        if (isLikelyBinary(filePath, buf)) {
+          return { path: filePath, error: 'این فایل باینری است و قابل نمایش متنی نیست.' };
+        }
+        return {
+          path: filePath,
+          language: detectLanguageServer(filePath),
+          content: buf.toString('utf8'),
+          size: buf.length,
+        };
+      } catch (err) {
+        const msg =
+          err instanceof GitHubImportError
+            ? err.message
+            : 'خطا در دریافت محتوای فایل از گیت‌هاب.';
+        return { path: filePath, error: msg };
+      }
+    })
+  );
+
+  for (const item of settled) {
+    if ('error' in item && typeof item.error === 'string') {
+      errors.push({ path: item.path, error: item.error });
+      continue;
+    }
+    if (totalBytes + item.size > DEFAULT_IMPORT_LIMITS.maxBatchFetchBytes) {
+      errors.push({ path: item.path, error: 'حجم مجموع این درخواست بیش از سقف مجاز بود.' });
+      continue;
+    }
+    totalBytes += item.size;
+    files.push(item);
+  }
+
+  return { files, errors };
+}
+
 export async function importGitHubRepository(rawUrl: string): Promise<GitHubImportResult> {
   const parsed = parseGitHubUrl(rawUrl);
   if (!parsed) {
@@ -977,13 +1265,11 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
     );
   }
 
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'CodeStory-Studio',
-  };
+  const headers = buildGitHubHeaders();
 
   let defaultBranch = 'HEAD';
   let description = '';
+  let repoSizeKb = 0;
   let apiRateLimited = false;
 
   // Fetch metadata opportunistically; if REST quota is exhausted, codeload HEAD still works!
@@ -1001,9 +1287,11 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       const meta = (await repoMetaResp.json()) as {
         default_branch?: string;
         description?: string;
+        size?: number;
       };
       if (meta.default_branch) defaultBranch = meta.default_branch;
       if (typeof meta.description === 'string') description = meta.description;
+      if (typeof meta.size === 'number' && meta.size > 0) repoSizeKb = meta.size;
     }
   } catch (err) {
     if (err instanceof GitHubImportError) throw err;
@@ -1017,10 +1305,7 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
     headers
   );
 
-  // Primary strategy: single-request tarball from codeload.github.com
-  // Captures 100% of every nested directory, empty directory, and file without API truncation.
-  // Build candidate (ref, subPath) pairs so slash-containing branches still resolve even if
-  // GitHub REST branches API was rate-limited.
+  // Build candidate (ref, subPath) pairs so slash-containing branches resolve even if REST was rate-limited.
   const candidates: Array<{ ref: string; subPath: string }> = [{ ref, subPath }];
   if (parsed.treeSegments.length > 1) {
     const maxSplits = Math.min(parsed.treeSegments.length, 4);
@@ -1031,6 +1316,177 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
         candidates.push({ ref: altRef, subPath: altSub });
       }
     }
+  }
+
+  const rootTreeFetcher = async (
+    shaOrRef: string,
+    recursive: boolean
+  ): Promise<TreeApiResponse> => {
+    const encoded = encodePathSegments(shaOrRef);
+    const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encoded}${recursive ? '?recursive=1' : ''}`;
+    const resp = await safeGitHubFetch(url, { headers, timeoutMs: 25000 });
+    if (resp.status === 403 || resp.status === 429) {
+      throw new GitHubImportError(
+        429,
+        'محدودیت نرخ درخواست گیت‌هاب موقتاً پر شده است. کمی بعد دوباره تلاش کنید یا GITHUB_TOKEN را در فایل .env سرور تنظیم کنید.'
+      );
+    }
+    if (!resp.ok) {
+      throw new GitHubImportError(
+        502,
+        `دریافت ساختار درختی شاخه ${ref} از گیت‌هاب ناموفق بود.`
+      );
+    }
+    return (await resp.json()) as TreeApiResponse;
+  };
+
+  // Helper: lazy-index giant repositories (e.g., rust-lang/rust, kubernetes, linux subtrees)
+  // without downloading hundreds of MB of source archives!
+  const importViaLazyOrTargetedTree = async (
+    targetRef: string,
+    targetSubPath: string
+  ): Promise<GitHubImportResult> => {
+    let nodes: TreeApiNode[] = [];
+    let treeTruncated = false;
+
+    if (targetSubPath) {
+      // Walk ONLY the subpath segments (2-4 API calls even on a 1GB monorepo!)
+      const subTreeSha = await resolveSubtreeSha(rootTreeFetcher, targetRef, targetSubPath);
+      if (!subTreeSha) {
+        throw new GitHubImportError(404, 'مسیر یا زیرپوشه انتخاب‌شده در این مخزن پیدا نشد.');
+      }
+      const subTree = await rootTreeFetcher(subTreeSha, true);
+      const rawSubNodes = Array.isArray(subTree.tree) ? subTree.tree : [];
+      treeTruncated = Boolean(subTree.truncated);
+      nodes = rawSubNodes.map((n) => ({
+        ...n,
+        path: `${targetSubPath}/${n.path}`,
+      }));
+    } else {
+      // Fetch full repository tree index in ONE metadata request (GitHub returns up to 100k entries!)
+      const recResp = await rootTreeFetcher(targetRef, true);
+      nodes = Array.isArray(recResp.tree) ? recResp.tree : [];
+      treeTruncated = Boolean(recResp.truncated);
+    }
+
+    const lazyIndex = buildLazyIndexFromTreeNodes(nodes, targetSubPath, treeTruncated);
+    if (lazyIndex.lazyFiles.length === 0 && lazyIndex.directories.length === 0) {
+      throw new GitHubImportError(
+        400,
+        'فایل کد قابل خواندنی در این مخزن یا مسیر انتخاب‌شده پیدا نشد.'
+      );
+    }
+
+    // If a targeted subfolder is small (<= 180 files), eagerly load its files right away for instant Play!
+    const totalEstBytes = lazyIndex.lazyFiles.reduce((acc, [, , size]) => acc + size, 0);
+    if (
+      targetSubPath &&
+      lazyIndex.lazyFiles.length > 0 &&
+      lazyIndex.lazyFiles.length <= 180 &&
+      totalEstBytes <= 8 * 1024 * 1024
+    ) {
+      const files: ImportedCodeFile[] = [];
+      let totalContentBytes = 0;
+      const encodedRef = encodePathSegments(targetRef);
+      const batchSize = 14;
+      let skippedBinary = lazyIndex.stats.skippedBinary;
+      let truncated = lazyIndex.stats.truncated;
+
+      for (let i = 0; i < lazyIndex.lazyFiles.length; i += batchSize) {
+        const batch = lazyIndex.lazyFiles.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map(async ([relPath, lang]) => {
+            try {
+              const fullPath = `${targetSubPath}/${relPath}`;
+              const encodedPath = encodePathSegments(fullPath);
+              const rawResp = await safeGitHubFetch(
+                `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodedRef}/${encodedPath}`,
+                { headers: { 'User-Agent': 'CodeStory-Studio' }, timeoutMs: 12000 }
+              );
+              if (!rawResp.ok) return null;
+              const buf = await readStreamWithLimit(
+                rawResp.body,
+                DEFAULT_IMPORT_LIMITS.maxFileBytes
+              );
+              if (isLikelyBinary(relPath, buf)) {
+                skippedBinary += 1;
+                return null;
+              }
+              return {
+                id: relPath,
+                path: relPath,
+                name: relPath.split('/').pop() || relPath,
+                language: lang,
+                content: buf.toString('utf8'),
+                byteLength: buf.length,
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        for (const item of results) {
+          if (!item) continue;
+          if (totalContentBytes + item.byteLength > DEFAULT_IMPORT_LIMITS.maxTotalContentBytes) {
+            truncated = true;
+            break;
+          }
+          totalContentBytes += item.byteLength;
+          files.push({
+            id: item.id,
+            path: item.path,
+            name: item.name,
+            language: item.language,
+            content: item.content,
+          });
+        }
+      }
+
+      files.sort((a, b) => a.path.localeCompare(b.path));
+      return {
+        projectName: `${parsed.owner}/${parsed.repo}/${targetSubPath}`,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        branch: targetRef,
+        subPath: targetSubPath,
+        description,
+        mode: 'full',
+        files,
+        directories: lazyIndex.directories,
+        truncated,
+        stats: {
+          ...lazyIndex.stats,
+          totalFiles: files.length,
+          skippedBinary,
+          truncated,
+          source: 'tree-api',
+          mode: 'full',
+        },
+      };
+    }
+
+    return {
+      projectName: targetSubPath
+        ? `${parsed.owner}/${parsed.repo}/${targetSubPath}`
+        : `${parsed.owner}/${parsed.repo}`,
+      owner: parsed.owner,
+      repo: parsed.repo,
+      branch: targetRef,
+      subPath: targetSubPath,
+      description,
+      mode: 'lazy',
+      files: [],
+      lazyFiles: lazyIndex.lazyFiles,
+      directories: lazyIndex.directories,
+      truncated: lazyIndex.stats.truncated,
+      stats: lazyIndex.stats,
+    };
+  };
+
+  // Giant repo fast-path: skip downloading 100MB-1GB+ tarballs completely!
+  if (!apiRateLimited && repoSizeKb > DEFAULT_IMPORT_LIMITS.largeRepoSizeKbThreshold) {
+    return importViaLazyOrTargetedTree(ref, subPath);
   }
 
   let resolvedRef = ref;
@@ -1074,6 +1530,16 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       stripRootWrapper: true,
     });
 
+    // If a repo fits inside the tarball cap but contains >2,500 files (e.g., dense monorepo),
+    // seamlessly switch to lazy-index mode so ZERO files get silently dropped!
+    if (extracted.stats.truncated && !apiRateLimited) {
+      try {
+        return await importViaLazyOrTargetedTree(resolvedRef, resolvedSubPath);
+      } catch {
+        // Keep extracted tarball result if Tree API fails transiently
+      }
+    }
+
     if (extracted.files.length === 0 && extracted.directories.length === 0) {
       throw new GitHubImportError(
         400,
@@ -1085,16 +1551,27 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       projectName: resolvedSubPath
         ? `${parsed.owner}/${parsed.repo}/${resolvedSubPath}`
         : `${parsed.owner}/${parsed.repo}`,
+      owner: parsed.owner,
+      repo: parsed.repo,
       branch: resolvedRef,
       subPath: resolvedSubPath,
       description,
+      mode: 'full',
       files: extracted.files,
       directories: extracted.directories,
       truncated: extracted.stats.truncated,
-      stats: extracted.stats,
+      stats: { ...extracted.stats, mode: 'full' },
     };
   } catch (tarErr) {
-    // Re-throw clear client/limit errors immediately unless we want to attempt Tree API fallback
+    // Re-throw clear client errors (404/400) immediately; on 413 (repo too large for tarball)
+    // automatically upgrade to lazy-index mode instead of failing!
+    if (
+      tarErr instanceof GitHubImportError &&
+      tarErr.status === 413 &&
+      !apiRateLimited
+    ) {
+      return importViaLazyOrTargetedTree(resolvedRef, resolvedSubPath);
+    }
     if (
       tarErr instanceof GitHubImportError &&
       (tarErr.status === 404 || tarErr.status === 413 || tarErr.status === 400)
@@ -1253,9 +1730,12 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       projectName: subPath
         ? `${parsed.owner}/${parsed.repo}/${subPath}`
         : `${parsed.owner}/${parsed.repo}`,
+      owner: parsed.owner,
+      repo: parsed.repo,
       branch: ref,
       subPath,
       description,
+      mode: 'full',
       files,
       directories,
       truncated,
@@ -1267,6 +1747,7 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
         skippedIgnored,
         truncated,
         source: 'tree-api',
+        mode: 'full',
       },
     };
   }

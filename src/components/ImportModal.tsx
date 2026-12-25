@@ -1,8 +1,10 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { FolderInput, Github, Loader2, Upload, X } from 'lucide-react';
-import type { CodeFile, Language } from '../types';
+import type { CodeFile, GitHubRepoMeta, Language } from '../types';
 import type { Translations } from '../i18n/translations';
 import { detectLanguage, isReadableTextExtension } from '../utils/languages';
+
+type LazyFileTuple = [path: string, language: string, size: number];
 
 interface ImportModalProps {
   t: Translations;
@@ -14,7 +16,8 @@ interface ImportModalProps {
     files: CodeFile[],
     entryFile?: string,
     defaultSampleInput?: string,
-    directories?: string[]
+    directories?: string[],
+    githubMeta?: GitHubRepoMeta | null
   ) => void;
 }
 
@@ -54,22 +57,65 @@ export function ImportModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: trimmed }),
       });
-      const data = (await resp.json()) as {
+      let data: {
         error?: string;
         projectName?: string;
+        owner?: string;
+        repo?: string;
+        branch?: string;
+        subPath?: string;
+        mode?: 'full' | 'lazy';
+        truncated?: boolean;
         files?: CodeFile[];
+        lazyFiles?: LazyFileTuple[];
         directories?: string[];
-      };
-      if (!resp.ok || (!data.files?.length && !data.directories?.length)) {
+      } = {};
+      try {
+        data = (await resp.json()) as typeof data;
+      } catch {
+        // non-JSON proxy error
+      }
+
+      const isLazy = data.mode === 'lazy' && Array.isArray(data.lazyFiles);
+      const loadedFiles: CodeFile[] = isLazy
+        ? (data.lazyFiles || []).map(([filePath, lang, size]) => {
+            const slash = filePath.lastIndexOf('/');
+            return {
+              id: filePath,
+              path: filePath,
+              name: slash === -1 ? filePath : filePath.slice(slash + 1),
+              language: lang,
+              content: '',
+              isLoaded: false,
+              size,
+            };
+          })
+        : (data.files || []).map((f) => ({ ...f, isLoaded: true }));
+
+      if (!resp.ok || (loadedFiles.length === 0 && !data.directories?.length)) {
         setError(data.error || 'Import failed.');
         return;
       }
+
+      const githubMeta: GitHubRepoMeta | null =
+        data.owner && data.repo && data.branch
+          ? {
+              owner: data.owner,
+              repo: data.repo,
+              branch: data.branch,
+              subPath: data.subPath || '',
+              mode: isLazy ? 'lazy' : 'full',
+              truncated: Boolean(data.truncated),
+            }
+          : null;
+
       onProjectLoaded(
         data.projectName || 'github-repo',
-        data.files || [],
+        loadedFiles,
         undefined,
         undefined,
-        data.directories || []
+        data.directories || [],
+        githubMeta
       );
       onClose();
     } catch {
@@ -84,11 +130,16 @@ export function ImportModal({
   };
 
   const ingestFileList = async (fileList: FileList | File[]) => {
+    const MAX_LOCAL_FILES = 2500;
+    const MAX_LOCAL_FILE_BYTES = 500 * 1024;
+    const MAX_LOCAL_TOTAL_BYTES = 20 * 1024 * 1024;
+
     const arr = Array.from(fileList);
     const readable = arr.filter((file) => {
-      const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      if (relPath.includes('node_modules/') || relPath.includes('.git/')) return false;
-      if (file.size > 200000) return false;
+      const relPath =
+        (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      if (/(^|\/)(node_modules|\.git|__pycache__|\.venv|venv)(\/|$)/.test(relPath)) return false;
+      if (file.size > MAX_LOCAL_FILE_BYTES) return false;
       return isReadableTextExtension(file.name);
     });
 
@@ -105,23 +156,43 @@ export function ImportModal({
     setError(null);
     try {
       const loaded: CodeFile[] = [];
-      for (const file of readable.slice(0, 60)) {
+      const dirSet = new Set<string>();
+      let totalBytes = 0;
+
+      for (const file of readable.slice(0, MAX_LOCAL_FILES)) {
+        if (totalBytes + file.size > MAX_LOCAL_TOTAL_BYTES) break;
         const rawPath =
           (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
         const cleanPath = rawPath.replace(/^\/+/, '');
+        const parts = cleanPath.split('/');
+        let built = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          built = built ? `${built}/${parts[i]}` : parts[i];
+          dirSet.add(built);
+        }
         const content = await file.text();
+        totalBytes += file.size;
         loaded.push({
           id: cleanPath,
           path: cleanPath,
           name: file.name,
           language: detectLanguage(cleanPath),
           content,
+          isLoaded: true,
+          size: file.size,
         });
       }
       const rootFolder = loaded[0]?.path.includes('/')
         ? loaded[0].path.split('/')[0]
         : 'local-project';
-      onProjectLoaded(rootFolder, loaded);
+      onProjectLoaded(
+        rootFolder,
+        loaded,
+        undefined,
+        undefined,
+        Array.from(dirSet),
+        null
+      );
       onClose();
     } catch {
       setError(

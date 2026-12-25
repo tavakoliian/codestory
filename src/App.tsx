@@ -8,6 +8,7 @@ import type {
   CodeReference,
   CollectedFunction,
   DetectedFunction,
+  GitHubRepoMeta,
   Language,
   PlaybackStatus,
   RightPanelMode,
@@ -16,7 +17,7 @@ import type {
 } from './types';
 import { TRANSLATIONS } from './i18n/translations';
 import { collectCallTree, detectAllFunctions } from './utils/codeAnalyzer';
-import { buildGroundedContext } from './utils/sourceRetriever';
+import { buildGroundedContext, rankCandidateFilePaths } from './utils/sourceRetriever';
 import { loadPreferences, savePreferences } from './utils/languages';
 import { TopBar } from './components/TopBar';
 import { AppAlertBanner } from './components/AppAlertBanner';
@@ -51,9 +52,28 @@ export default function App() {
   const [projectName, setProjectName] = useState<string>('');
   const [files, setFiles] = useState<CodeFile[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
+  const [githubMeta, setGithubMeta] = useState<GitHubRepoMeta | null>(null);
+  const [workspaceVersion, setWorkspaceVersion] = useState<number>(0);
+  const [loadingFilePath, setLoadingFilePath] = useState<string | null>(null);
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
   const [openTabPaths, setOpenTabPaths] = useState<string[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [defaultSampleInput, setDefaultSampleInput] = useState<string>('');
+
+  const filesRef = useRef<CodeFile[]>([]);
+  const githubMetaRef = useRef<GitHubRepoMeta | null>(null);
+  const workspaceVersionRef = useRef<number>(0);
+  const loadingFilePathsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+  useEffect(() => {
+    githubMetaRef.current = githubMeta;
+  }, [githubMeta]);
+  useEffect(() => {
+    workspaceVersionRef.current = workspaceVersion;
+  }, [workspaceVersion]);
 
   // Layout panel state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
@@ -146,8 +166,11 @@ export default function App() {
     return () => window.removeEventListener('resize', syncPanels);
   }, []);
 
-  // Multi-file detected function index
-  const allFunctions = useMemo(() => detectAllFunctions(files), [files]);
+  // Multi-file detected function index (skip unloaded lazy placeholders for O(loaded) performance)
+  const allFunctions = useMemo(
+    () => detectAllFunctions(files.filter((f) => f.isLoaded !== false && f.content.length > 0)),
+    [files]
+  );
 
   const functionsByFile = useMemo(() => {
     const map = new Map<string, DetectedFunction[]>();
@@ -307,12 +330,168 @@ export default function App() {
     };
   }, [stopAudio]);
 
-  // Open a file tab safely
-  const openFile = useCallback((filePath: string) => {
-    if (!filesByPath.has(filePath)) return;
-    setOpenTabPaths((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
-    setActiveFilePath(filePath);
-  }, [filesByPath]);
+  // Fetch 1..N lazy-indexed file contents from raw.githubusercontent.com via backend proxy
+  const loadLazyFiles = useCallback(
+    async (
+      paths: string[],
+      metaOverride?: GitHubRepoMeta | null
+    ): Promise<{
+      updatedFiles: CodeFile[];
+      loadedCount: number;
+      errors: Array<{ path: string; error: string }>;
+    }> => {
+      const meta = metaOverride ?? githubMetaRef.current;
+      const reqVersion = workspaceVersionRef.current;
+      const currentSnapshot = filesRef.current;
+      if (!meta || paths.length === 0) {
+        return { updatedFiles: currentSnapshot, loadedCount: 0, errors: [] };
+      }
+
+      const unique = Array.from(new Set(paths)).filter(Boolean).slice(0, 20);
+      for (const p of unique) loadingFilePathsRef.current.add(p);
+
+      try {
+        const resp = await fetch('/api/github/files', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            owner: meta.owner,
+            repo: meta.repo,
+            ref: meta.branch,
+            subPath: meta.subPath || '',
+            paths: unique,
+          }),
+        });
+
+        let data: {
+          files?: Array<{ path: string; language: string; content: string; size: number }>;
+          errors?: Array<{ path: string; error: string }>;
+          error?: string;
+        } = {};
+        try {
+          data = (await resp.json()) as typeof data;
+        } catch {
+          // non-JSON fallback
+        }
+
+        // Ignore stale response if user switched repositories while fetching
+        if (workspaceVersionRef.current !== reqVersion) {
+          return { updatedFiles: filesRef.current, loadedCount: 0, errors: [] };
+        }
+
+        if (!resp.ok) {
+          const errMsg =
+            data.error ||
+            (language === 'fa'
+              ? 'خطا در دریافت محتوای فایل از گیت‌هاب.'
+              : 'Failed to load file contents from GitHub.');
+          return {
+            updatedFiles: filesRef.current,
+            loadedCount: 0,
+            errors: unique.map((path) => ({ path, error: errMsg })),
+          };
+        }
+
+        const fetchedMap = new Map<
+          string,
+          { content: string; language: string; size: number }
+        >();
+        for (const f of data.files || []) {
+          fetchedMap.set(f.path, {
+            content: f.content,
+            language: f.language,
+            size: f.size,
+          });
+        }
+
+        if (fetchedMap.size === 0) {
+          return {
+            updatedFiles: filesRef.current,
+            loadedCount: 0,
+            errors: data.errors || [],
+          };
+        }
+
+        const nextSnapshot = filesRef.current.map((file) => {
+          const fetched = fetchedMap.get(file.path);
+          if (!fetched) return file;
+          return {
+            ...file,
+            content: fetched.content,
+            language: fetched.language || file.language,
+            size: fetched.size,
+            isLoaded: true,
+          };
+        });
+        filesRef.current = nextSnapshot;
+        setFiles((prev) =>
+          prev.map((file) => {
+            const fetched = fetchedMap.get(file.path);
+            if (!fetched) return file;
+            return {
+              ...file,
+              content: fetched.content,
+              language: fetched.language || file.language,
+              size: fetched.size,
+              isLoaded: true,
+            };
+          })
+        );
+
+        return {
+          updatedFiles: nextSnapshot,
+          loadedCount: fetchedMap.size,
+          errors: data.errors || [],
+        };
+      } catch {
+        const errMsg =
+          language === 'fa'
+            ? 'ارتباط با سرور برای دریافت فایل برقرار نشد.'
+            : 'Unable to reach server to fetch file content.';
+        return {
+          updatedFiles: filesRef.current,
+          loadedCount: 0,
+          errors: unique.map((path) => ({ path, error: errMsg })),
+        };
+      } finally {
+        for (const p of unique) loadingFilePathsRef.current.delete(p);
+      }
+    },
+    [language]
+  );
+
+  // Trigger on-demand loading for a single lazy file in the editor
+  const fetchSingleLazyFile = useCallback(
+    async (filePath: string) => {
+      if (!githubMetaRef.current) return;
+      const reqVersion = workspaceVersionRef.current;
+      setLoadingFilePath(filePath);
+      setFileLoadError(null);
+      const res = await loadLazyFiles([filePath]);
+      if (workspaceVersionRef.current !== reqVersion) return;
+      setLoadingFilePath((prev) => (prev === filePath ? null : prev));
+      if (res.loadedCount === 0 && res.errors.length > 0) {
+        const matchErr = res.errors.find((e) => e.path === filePath)?.error || res.errors[0].error;
+        setFileLoadError(matchErr);
+      }
+    },
+    [loadLazyFiles]
+  );
+
+  // Open a file tab safely (auto-loads content if indexed in lazy mode)
+  const openFile = useCallback(
+    (filePath: string) => {
+      const target = filesByPath.get(filePath);
+      if (!target) return;
+      setOpenTabPaths((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+      setActiveFilePath(filePath);
+      setFileLoadError(null);
+      if (target.isLoaded === false && githubMetaRef.current) {
+        void fetchSingleLazyFile(filePath);
+      }
+    },
+    [filesByPath, fetchSingleLazyFile]
+  );
 
   // Auto-dive editor tab whenever active step jumps to another file
   useEffect(() => {
@@ -535,13 +714,18 @@ export default function App() {
 
         const contentType = resp.headers.get('content-type') || '';
         if (!resp.ok || !contentType.includes('application/x-ndjson') || !resp.body) {
-          const data = (await resp.json()) as WalkthroughResult & {
+          let data: Partial<WalkthroughResult> & {
             error?: string;
             code?: string;
             retryAfter?: string;
             model?: string;
             isQuotaExceeded?: boolean;
-          };
+          } = {};
+          try {
+            data = (await resp.json()) as typeof data;
+          } catch {
+            // Non-JSON upstream/proxy response
+          }
           if (activeRunTokenRef.current !== runToken) return;
           if (!resp.ok || !Array.isArray(data.steps) || data.steps.length === 0) {
             const msg = data.error || 'Failed to generate walkthrough steps.';
@@ -560,7 +744,7 @@ export default function App() {
             return;
           }
           setAnalysisProgress((prev) => (prev ? { ...prev, percent: 100 } : prev));
-          setWalkthrough(data);
+          setWalkthrough(data as WalkthroughResult);
           setCurrentStepIndex(0);
           setStatus('playing');
           return;
@@ -571,6 +755,12 @@ export default function App() {
         let buffer = '';
         let finalWalkthrough: WalkthroughResult | null = null;
         let streamError: string | null = null;
+        let streamErrorMeta: {
+          code?: string;
+          retryAfter?: string;
+          model?: string;
+          isQuotaExceeded?: boolean;
+        } = {};
 
         while (true) {
           const { done, value } = await reader.read();
@@ -598,6 +788,9 @@ export default function App() {
               completedFunctions?: string[];
               data?: WalkthroughResult;
               error?: string;
+              code?: string;
+              retryAfter?: string;
+              isQuotaExceeded?: boolean;
             };
             try {
               event = JSON.parse(trimmed);
@@ -607,6 +800,12 @@ export default function App() {
 
             if (event.type === 'error') {
               streamError = event.error || 'Failed to generate walkthrough steps.';
+              streamErrorMeta = {
+                code: event.code,
+                retryAfter: event.retryAfter,
+                model: event.model,
+                isQuotaExceeded: event.isQuotaExceeded,
+              };
             } else if (event.type === 'result' && event.data) {
               finalWalkthrough = event.data;
               setAnalysisProgress((prev) => (prev ? { ...prev, percent: 100, stage: 'finalizing' } : prev));
@@ -662,9 +861,18 @@ export default function App() {
           setErrorMessage(streamError);
           setAppAlert({
             id: `explain-stream-${Date.now()}`,
-            severity: streamError.includes('Free Tier') || streamError.includes('سهمیه') ? 'warning' : 'error',
+            severity:
+              streamErrorMeta.isQuotaExceeded ||
+              streamError.includes('Free Tier') ||
+              streamError.includes('سهمیه')
+                ? 'warning'
+                : 'error',
             source: 'explain',
             message: streamError,
+            code: streamErrorMeta.code,
+            retryAfter: streamErrorMeta.retryAfter,
+            model: streamErrorMeta.model,
+            isQuotaExceeded: streamErrorMeta.isQuotaExceeded,
           });
           setStatus('error');
           return;
@@ -719,14 +927,26 @@ export default function App() {
     newFiles: CodeFile[],
     preferredEntry?: string,
     sampleInput?: string,
-    newDirectories: string[] = []
+    newDirectories: string[] = [],
+    newGithubMeta?: GitHubRepoMeta | null
   ) => {
     stopAudio();
     activeRunTokenRef.current += 1;
     qaRequestTokenRef.current += 1;
+    loadingFilePathsRef.current.clear();
+
+    const nextVersion = workspaceVersionRef.current + 1;
+    workspaceVersionRef.current = nextVersion;
+    githubMetaRef.current = newGithubMeta || null;
+    filesRef.current = newFiles;
+
+    setWorkspaceVersion(nextVersion);
     setProjectName(name);
     setFiles(newFiles);
     setDirectories(newDirectories);
+    setGithubMeta(newGithubMeta || null);
+    setLoadingFilePath(null);
+    setFileLoadError(null);
     setWalkthrough(null);
     setCurrentStepIndex(0);
     setStatus('idle');
@@ -738,12 +958,33 @@ export default function App() {
     setFocusedLocation(null);
     setDefaultSampleInput(sampleInput || '');
 
-    const firstFile =
-      (preferredEntry && newFiles.find((f) => f.path === preferredEntry)?.path) ||
-      newFiles[0]?.path ||
-      null;
-    setOpenTabPaths(firstFile ? [firstFile] : []);
-    setActiveFilePath(firstFile);
+    if (newGithubMeta?.mode === 'lazy') {
+      // Do not eagerly download an arbitrary file on giant repos; let users browse, search, or ask!
+      setOpenTabPaths([]);
+      setActiveFilePath(null);
+      const countText = newFiles.length.toLocaleString();
+      setAppAlert({
+        id: `lazy-info-${Date.now()}`,
+        severity: 'warning',
+        source: 'github',
+        message:
+          language === 'fa'
+            ? newGithubMeta.truncated
+              ? `این مخزن بسیار بزرگ است و ${countText} فایل در حالت هوشمند (Lazy) فهرست شد (سقف درختی گیت‌هاب). هر فایلی را کلیک کنید یا در بخش «پرسش از کد» سؤال بپرسید تا محتوای آن در لحظه دریافت شود.`
+              : `این مخزن با ${countText} فایل در حالت هوشمند (Lazy) بارگذاری شد. برای سرعت بالا، محتوای هر فایل هنگام کلیک یا پرسش در لحظه دریافت می‌شود.`
+            : newGithubMeta.truncated
+            ? `This giant repository was indexed in Lazy mode (${countText} files, GitHub tree API cap reached). Click any file or use Ask Code to fetch files on demand.`
+            : `Loaded ${countText} files in Lazy mode. File contents are fetched on demand when you click them or ask a question.`,
+      });
+    } else {
+      setAppAlert((prev) => (prev?.source === 'github' ? null : prev));
+      const firstFile =
+        (preferredEntry && newFiles.find((f) => f.path === preferredEntry)?.path) ||
+        newFiles[0]?.path ||
+        null;
+      setOpenTabPaths(firstFile ? [firstFile] : []);
+      setActiveFilePath(firstFile);
+    }
   };
 
   const handleAskCode = useCallback(
@@ -771,7 +1012,29 @@ export default function App() {
       setQaMessages((prev) => [...prev, userMsg]);
 
       try {
-        const bundle = buildGroundedContext(trimmed, files, allFunctions, {
+        let contextFilesSource = filesRef.current;
+        let contextFunctions = allFunctions;
+
+        if (githubMetaRef.current?.mode === 'lazy') {
+          const candidates = rankCandidateFilePaths(trimmed, contextFilesSource, contextFunctions, {
+            maxCandidates: 12,
+            activeFilePath,
+          });
+          const unloaded = candidates.filter((p) => {
+            const f = contextFilesSource.find((item) => item.path === p);
+            return f && f.isLoaded === false;
+          });
+          if (unloaded.length > 0) {
+            const fetchRes = await loadLazyFiles(unloaded);
+            if (qaRequestTokenRef.current !== reqToken) return;
+            contextFilesSource = fetchRes.updatedFiles;
+          }
+          contextFunctions = detectAllFunctions(
+            contextFilesSource.filter((f) => f.isLoaded !== false && f.content.length > 0)
+          );
+        }
+
+        const bundle = buildGroundedContext(trimmed, contextFilesSource, contextFunctions, {
           activeFilePath,
           maxFiles: 12,
           maxTotalChars: 52000,
@@ -792,7 +1055,7 @@ export default function App() {
           }),
         });
 
-        const data = (await resp.json()) as {
+        let data: {
           answer?: string;
           notFoundInSource?: boolean;
           references?: CodeReference[];
@@ -804,7 +1067,12 @@ export default function App() {
           code?: string;
           retryAfter?: string;
           isQuotaExceeded?: boolean;
-        };
+        } = {};
+        try {
+          data = (await resp.json()) as typeof data;
+        } catch {
+          // Non-JSON upstream/proxy response
+        }
 
         if (qaRequestTokenRef.current !== reqToken) return;
 
@@ -846,7 +1114,7 @@ export default function App() {
         }
       }
     },
-    [files, allFunctions, activeFilePath, language, analysisModel, qaMessages, t.qaErrorFallback]
+    [files, allFunctions, activeFilePath, language, analysisModel, qaMessages, loadLazyFiles, t.qaErrorFallback]
   );
 
   const handleClearQA = useCallback(() => {
@@ -1007,6 +1275,8 @@ export default function App() {
               language={language}
               files={files}
               directories={directories}
+              workspaceVersion={workspaceVersion}
+              isLazyRepo={githubMeta?.mode === 'lazy'}
               activeFilePath={activeFilePath}
               highlightedFilePath={activeStep?.filePath || null}
               functionsByFile={functionsByFile}
@@ -1023,18 +1293,22 @@ export default function App() {
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           <CodeEditor
             t={t}
+            language={language}
             openTabs={openTabs}
             activeFile={activeFile}
             activeFileFunctions={activeFileFunctions}
             activeStep={activeStep}
             isAnalyzing={status === 'analyzing'}
             hasWorkspaceFiles={files.length > 0}
+            loadingFilePath={loadingFilePath}
+            fileLoadError={fileLoadError}
             focusedLocation={focusedLocation}
             onOpenImport={(tab) => setImportModalTab(tab)}
             onSelectTab={openFile}
             onCloseTab={handleCloseTab}
             onTriggerFunctionPlay={handleTriggerFunctionPlay}
             onUpdateFileContent={handleUpdateFileContent}
+            onRetryLoadFile={(fp) => void fetchSingleLazyFile(fp)}
           />
 
           <PlaybackControls

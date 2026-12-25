@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   Code2,
+  Download,
   Eye,
   FileCode2,
   FolderInput,
   Github,
+  Loader2,
   Pencil,
   Play,
+  RotateCw,
   X,
 } from 'lucide-react';
-import type { CodeFile, DetectedFunction, WalkthroughStep } from '../types';
+import type { CodeFile, DetectedFunction, Language, WalkthroughStep } from '../types';
 import type { Translations } from '../i18n/translations';
 import { getFileBadge } from '../utils/languages';
 import { getTokenClassName, tokenizeLine } from '../utils/syntaxHighlighter';
@@ -19,35 +23,45 @@ import { computeFoldRanges, computeHiddenLines } from '../utils/codeFolding';
 
 interface CodeEditorProps {
   t: Translations;
+  language?: Language;
   openTabs: CodeFile[];
   activeFile: CodeFile | null;
   activeFileFunctions: DetectedFunction[];
   activeStep: WalkthroughStep | null;
   isAnalyzing: boolean;
   hasWorkspaceFiles: boolean;
+  loadingFilePath?: string | null;
+  fileLoadError?: string | null;
   focusedLocation?: { filePath: string; line: number; nonce: number } | null;
   onOpenImport: (tab: 'github' | 'local') => void;
   onSelectTab: (filePath: string) => void;
   onCloseTab: (filePath: string) => void;
   onTriggerFunctionPlay: (fn: DetectedFunction) => void;
   onUpdateFileContent: (filePath: string, content: string) => void;
+  onRetryLoadFile?: (filePath: string) => void;
 }
 
 export function CodeEditor({
   t,
+  language = 'fa',
   openTabs,
   activeFile,
   activeFileFunctions,
   activeStep,
   isAnalyzing,
   hasWorkspaceFiles,
+  loadingFilePath = null,
+  fileLoadError = null,
   focusedLocation,
   onOpenImport,
   onSelectTab,
   onCloseTab,
   onTriggerFunctionPlay,
   onUpdateFileContent,
+  onRetryLoadFile,
 }: CodeEditorProps) {
+  const isActiveFileUnloaded = Boolean(activeFile && activeFile.isLoaded === false);
+  const isLoadingActiveFile = Boolean(activeFile && loadingFilePath === activeFile.path);
   const [editMode, setEditMode] = useState(false);
   const [hoveredLine, setHoveredLine] = useState<number | null>(null);
   const [foldedByFile, setFoldedByFile] = useState<Map<string, Set<number>>>(() => new Map());
@@ -175,7 +189,7 @@ export function CodeEditor({
         block: 'center',
       });
     }
-  }, [focusedLineNumber, focusedLocation?.nonce, activeFile?.path]);
+  }, [focusedLineNumber, focusedLocation?.nonce, activeFile?.path, activeFile?.isLoaded]);
 
   return (
     <section
@@ -239,15 +253,20 @@ export function CodeEditor({
             )}
             <button
               type="button"
+              disabled={isActiveFileUnloaded}
               onClick={() => setEditMode((prev) => !prev)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap cursor-pointer ${
-                editMode
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                editMode && !isActiveFileUnloaded
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : 'text-[#8B98AB] hover:text-[#E6EDF3] hover:bg-[#1B2432]'
               }`}
             >
-              {editMode ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
-              <span>{editMode ? t.viewMode : t.editMode}</span>
+              {editMode && !isActiveFileUnloaded ? (
+                <Eye className="w-3 h-3" />
+              ) : (
+                <Pencil className="w-3 h-3" />
+              )}
+              <span>{editMode && !isActiveFileUnloaded ? t.viewMode : t.editMode}</span>
             </button>
           </div>
         )}
@@ -321,6 +340,69 @@ export function CodeEditor({
                 <span>{t.uploadFolder}</span>
               </button>
             </div>
+          )}
+        </div>
+      ) : isActiveFileUnloaded ? (
+        <div
+          dir={language === 'fa' ? 'rtl' : 'ltr'}
+          className="flex-1 flex flex-col items-center justify-center p-8 text-center"
+        >
+          {isLoadingActiveFile ? (
+            <>
+              <Loader2 className="w-8 h-8 text-sky-400 animate-spin mb-3" />
+              <p className="text-sm font-medium text-[#E6EDF3] mb-1">
+                {language === 'fa'
+                  ? 'در حال دریافت محتوای فایل از گیت‌هاب...'
+                  : 'Loading file content from GitHub...'}
+              </p>
+              <p dir="ltr" className="text-xs text-[#6E7D91] code-font max-w-md truncate">
+                {activeFile.path}
+              </p>
+            </>
+          ) : fileLoadError ? (
+            <>
+              <AlertCircle className="w-8 h-8 text-amber-400 mb-3" />
+              <p className="text-sm font-medium text-[#E6EDF3] mb-1.5">
+                {language === 'fa'
+                  ? 'دریافت این فایل ناموفق بود'
+                  : 'Could not load this file'}
+              </p>
+              <p className="text-xs text-[#9AA7B8] max-w-md leading-6 mb-4">{fileLoadError}</p>
+              {onRetryLoadFile && (
+                <button
+                  type="button"
+                  onClick={() => onRetryLoadFile(activeFile.path)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#1B2432] hover:bg-[#243043] border border-[#2B3749] text-[#E6EDF3] rounded-lg transition-colors cursor-pointer"
+                >
+                  <RotateCw className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{language === 'fa' ? 'تلاش مجدد' : 'Retry'}</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <Download className="w-8 h-8 text-[#556478] mb-3" />
+              <p className="text-sm font-medium text-[#C4CEDB] mb-1.5">
+                {language === 'fa'
+                  ? 'این فایل در حالت بارگذاری هوشمند است'
+                  : 'This file is indexed in lazy mode'}
+              </p>
+              <p className="text-xs text-[#6E7D91] max-w-md leading-6 mb-4">
+                {language === 'fa'
+                  ? 'برای صرفه‌جویی در حافظه مخازن بزرگ، محتوای فایل‌ها فقط هنگام نیاز دریافت می‌شود.'
+                  : 'File content is fetched on demand so giant repositories load instantly.'}
+              </p>
+              {onRetryLoadFile && (
+                <button
+                  type="button"
+                  onClick={() => onRetryLoadFile(activeFile.path)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#042117] rounded-lg transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{language === 'fa' ? 'دریافت فایل' : 'Load file'}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : editMode ? (

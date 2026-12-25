@@ -198,6 +198,33 @@ export function getFileBadge(language: string): { short: string; colorClass: str
 
 export function buildFileTree(files: CodeFile[], directories: string[] = []): FileTreeNode[] {
   const root: FileTreeNode = { name: '', path: '', type: 'folder', children: [] };
+  const folderChildrenMaps = new WeakMap<FileTreeNode, Map<string, FileTreeNode>>();
+
+  const getChildMap = (node: FileTreeNode): Map<string, FileTreeNode> => {
+    let map = folderChildrenMaps.get(node);
+    if (!map) {
+      map = new Map<string, FileTreeNode>();
+      folderChildrenMaps.set(node, map);
+    }
+    return map;
+  };
+
+  const ensureFolder = (parent: FileTreeNode, part: string, builtPath: string): FileTreeNode => {
+    const childMap = getChildMap(parent);
+    let folder = childMap.get(part);
+    if (!folder) {
+      folder = {
+        name: part,
+        path: builtPath,
+        type: 'folder',
+        children: [],
+      };
+      childMap.set(part, folder);
+      if (!parent.children) parent.children = [];
+      parent.children.push(folder);
+    }
+    return folder;
+  };
 
   const ensureFolderPath = (dirPath: string) => {
     const parts = dirPath.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -205,18 +232,7 @@ export function buildFileTree(files: CodeFile[], directories: string[] = []): Fi
     let builtPath = '';
     for (const part of parts) {
       builtPath = builtPath ? `${builtPath}/${part}` : part;
-      if (!current.children) current.children = [];
-      let folder = current.children.find((c) => c.type === 'folder' && c.name === part);
-      if (!folder) {
-        folder = {
-          name: part,
-          path: builtPath,
-          type: 'folder',
-          children: [],
-        };
-        current.children.push(folder);
-      }
-      current = folder;
+      current = ensureFolder(current, part, builtPath);
     }
   };
 
@@ -224,8 +240,7 @@ export function buildFileTree(files: CodeFile[], directories: string[] = []): Fi
     ensureFolderPath(dir);
   }
 
-  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
-  for (const file of sorted) {
+  for (const file of files) {
     const parts = file.path.replace(/^\/+/, '').split('/').filter(Boolean);
     let current = root;
     let builtPath = '';
@@ -235,9 +250,8 @@ export function buildFileTree(files: CodeFile[], directories: string[] = []): Fi
       builtPath = builtPath ? `${builtPath}/${part}` : part;
       const isLast = i === parts.length - 1;
 
-      if (!current.children) current.children = [];
-
       if (isLast) {
+        if (!current.children) current.children = [];
         current.children.push({
           name: part,
           path: file.path,
@@ -245,34 +259,25 @@ export function buildFileTree(files: CodeFile[], directories: string[] = []): Fi
           file,
         });
       } else {
-        let folder = current.children.find((c) => c.type === 'folder' && c.name === part);
-        if (!folder) {
-          folder = {
-            name: part,
-            path: builtPath,
-            type: 'folder',
-            children: [],
-          };
-          current.children.push(folder);
-        }
-        current = folder;
+        current = ensureFolder(current, part, builtPath);
       }
     }
   }
 
-  const sortNodes = (nodes: FileTreeNode[]): FileTreeNode[] => {
-    return nodes
-      .sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      })
-      .map((node) => ({
-        ...node,
-        children: node.children ? sortNodes(node.children) : undefined,
-      }));
+  const sortNodes = (nodes: FileTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const node of nodes) {
+      if (node.children && node.children.length > 0) {
+        sortNodes(node.children);
+      }
+    }
   };
 
-  return sortNodes(root.children || []);
+  if (root.children) sortNodes(root.children);
+  return root.children || [];
 }
 
 export function isReadableTextExtension(fileName: string): boolean {

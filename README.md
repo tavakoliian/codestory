@@ -9,10 +9,10 @@ Import any public GitHub repository (or upload local folders/files), click **Pla
 ## Key Features
 
 ### 1. Recursive Project Explorer & Import
-- **Full GitHub Repository Import (`POST /api/github/import`)**: Recursively fetches every nested directory and readable source file from any public GitHub URL (including subfolder `/tree/<branch>/<path>` links) using a single-request tarball extractor with PAX/GNU LongLink support, empty-directory preservation, binary filtering, and an iterative BFS Git Trees API fallback.
-- **Local Folder & File Upload**: Drag-and-drop or browse local folders and source files directly in the browser.
-- **Collapsed by Default**: All folders in the file explorer start collapsed on import so large repositories stay clean and navigable.
-- **Live File Search**: Instant filtering across imported file paths.
+- **Full GitHub Repository Import (`POST /api/github/import`)**: Recursively fetches nested directories and readable source files from any public GitHub URL (including subfolder `/tree/<branch>/<path>` links) using a single-request tarball extractor with PAX/GNU LongLink support, empty-directory preservation, binary filtering, and an iterative BFS Git Trees API fallback.
+- **Giant Repository Lazy-Index Mode (`POST /api/github/files`)**: Repositories over 60 MB (such as `rust-lang/rust`) or dense monorepos automatically switch to a lightweight metadata-only lazy index using GitHub's Trees API. File contents are fetched on demand from `raw.githubusercontent.com` (zero GitHub REST quota) whenever you open a file, jump to a citation, or ask a question in **Ask Code**. Targeted subfolder links (`/tree/<branch>/<path>`) resolve directly via subtree SHA without downloading the full repository archive.
+- **Local Folder & File Upload**: Drag-and-drop or browse local folders and source files directly in the browser (up to 2,500 files / 20 MB total).
+- **Collapsed by Default & Fast Explorer**: All folders start collapsed on import with `O(N)` tree building, capped live search (top 200 matches), and paginated huge folders so even 50,000+ file repositories stay responsive.
 
 ### 2. Interactive Code Editor
 - **Syntax Highlighting**: Clean, high-contrast highlighting across TypeScript, JavaScript, Python, Go, Rust, Java, C/C++, HTML, CSS, JSON, YAML, Markdown, and more.
@@ -69,10 +69,11 @@ Create a `.env` file in the project root (or configure secrets in your hosting e
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
+GITHUB_TOKEN=optional_github_token_for_higher_rate_limits
 PORT=4000
 ```
 
-> **Security note:** `GEMINI_API_KEY` is read strictly on the server and is never exposed to or entered through the browser UI.
+> **Security note:** `GEMINI_API_KEY` and optional `GITHUB_TOKEN` are read strictly on the server and are never exposed to or entered through the browser UI.
 
 ### 3. Run in Development
 ```bash
@@ -144,7 +145,8 @@ npx tsx --test server/githubImporter.test.ts src/utils/codeAnalyzer.test.ts src/
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/github/import` | `POST` | Recursively imports a public GitHub repository or subfolder |
+| `/api/github/import` | `POST` | Imports a public GitHub repo/subfolder (tarball full mode or lazy-index mode for giant repos) |
+| `/api/github/files` | `POST` | Fetches 1–20 lazy-indexed file contents on demand from `raw.githubusercontent.com` |
 | `/api/settings/status` | `GET` | Returns server key configuration status and default model IDs |
 | `/api/settings/test` | `POST` | Tests live Gemini connectivity and returns available text models |
 | `/api/explain` | `POST` | Generates structured line-by-line walkthroughs (supports NDJSON streaming) |

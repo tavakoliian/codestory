@@ -18,6 +18,8 @@ interface FileExplorerProps {
   language: Language;
   files: CodeFile[];
   directories?: string[];
+  workspaceVersion?: number;
+  isLazyRepo?: boolean;
   activeFilePath: string | null;
   highlightedFilePath?: string | null;
   functionsByFile: Map<string, DetectedFunction[]>;
@@ -25,11 +27,16 @@ interface FileExplorerProps {
   onOpenImportTab: (tab: 'github' | 'local') => void;
 }
 
+const MAX_SEARCH_RESULTS = 200;
+const FOLDER_PAGE_SIZE = 350;
+
 export function FileExplorer({
   t,
   language,
   files,
   directories = [],
+  workspaceVersion = 0,
+  isLazyRepo = false,
   activeFilePath,
   highlightedFilePath,
   functionsByFile,
@@ -38,34 +45,50 @@ export function FileExplorer({
 }: FileExplorerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+  const [folderLimits, setFolderLimits] = useState<Map<string, number>>(() => new Map());
 
-  const workspaceKey = useMemo(
-    () => `${files.map((f) => f.path).join('\0')}\x01${directories.join('\0')}`,
-    [files, directories]
-  );
-
-  // Collapse all directories whenever a new folder or GitHub repository is loaded
+  // Collapse all directories in O(1) whenever a new folder or GitHub repository is loaded
   useEffect(() => {
     setExpandedFolders(new Set());
-  }, [workspaceKey]);
+    setFolderLimits(new Map());
+    setSearchQuery('');
+  }, [workspaceVersion]);
 
-  const filteredFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter(
-      (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
-    );
-  }, [files, searchQuery]);
+  const trimmedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredDirectories = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return directories;
-    return directories.filter((d) => d.toLowerCase().includes(q));
-  }, [directories, searchQuery]);
+  const searchResultInfo = useMemo(() => {
+    if (!trimmedQuery) {
+      return { files, directories, totalMatches: files.length, capped: false };
+    }
+    const matchedFiles: CodeFile[] = [];
+    let totalMatches = 0;
+    for (const f of files) {
+      if (f.name.toLowerCase().includes(trimmedQuery) || f.path.toLowerCase().includes(trimmedQuery)) {
+        totalMatches++;
+        if (matchedFiles.length < MAX_SEARCH_RESULTS) {
+          matchedFiles.push(f);
+        }
+      }
+    }
+    const matchedDirs: string[] = [];
+    for (const d of directories) {
+      if (d.toLowerCase().includes(trimmedQuery)) {
+        if (matchedDirs.length < MAX_SEARCH_RESULTS) {
+          matchedDirs.push(d);
+        }
+      }
+    }
+    return {
+      files: matchedFiles,
+      directories: matchedDirs,
+      totalMatches,
+      capped: totalMatches > MAX_SEARCH_RESULTS,
+    };
+  }, [files, directories, trimmedQuery]);
 
   const tree = useMemo(
-    () => buildFileTree(filteredFiles, filteredDirectories),
-    [filteredFiles, filteredDirectories]
+    () => buildFileTree(searchResultInfo.files, searchResultInfo.directories),
+    [searchResultInfo.files, searchResultInfo.directories]
   );
 
   const toggleFolder = (folderPath: string) => {
@@ -80,11 +103,25 @@ export function FileExplorer({
     });
   };
 
+  const showMoreInFolder = (folderPath: string) => {
+    setFolderLimits((prev) => {
+      const next = new Map(prev);
+      next.set(folderPath, (next.get(folderPath) ?? FOLDER_PAGE_SIZE) + FOLDER_PAGE_SIZE);
+      return next;
+    });
+  };
+
   const renderNode = (node: FileTreeNode, depth: number) => {
     const paddingLeft = 10 + depth * 14;
 
     if (node.type === 'folder') {
-      const isExpanded = searchQuery.trim().length > 0 || expandedFolders.has(node.path);
+      const isExpanded = trimmedQuery.length > 0 || expandedFolders.has(node.path);
+      const children = node.children || [];
+      const limit = folderLimits.get(node.path) ?? FOLDER_PAGE_SIZE;
+      const visibleChildren =
+        isExpanded && children.length > limit ? children.slice(0, limit) : children;
+      const remaining = isExpanded ? children.length - visibleChildren.length : 0;
+
       return (
         <div key={node.path}>
           <button
@@ -106,7 +143,23 @@ export function FileExplorer({
             )}
             <span className="truncate">{node.name}</span>
           </button>
-          {isExpanded && node.children?.map((child) => renderNode(child, depth + 1))}
+          {isExpanded && (
+            <>
+              {visibleChildren.map((child) => renderNode(child, depth + 1))}
+              {remaining > 0 && (
+                <button
+                  type="button"
+                  onClick={() => showMoreInFolder(node.path)}
+                  style={{ paddingLeft: paddingLeft + 22 }}
+                  className="w-full py-1.5 pr-2 text-left text-[11px] text-sky-400 hover:text-sky-300 hover:bg-[#1B2432] transition-colors cursor-pointer"
+                >
+                  {language === 'fa'
+                    ? `نمایش موارد بیشتر (+${remaining.toLocaleString()})`
+                    : `Show more (+${remaining.toLocaleString()})`}
+                </button>
+              )}
+            </>
+          )}
         </div>
       );
     }
@@ -115,6 +168,7 @@ export function FileExplorer({
     const isActive = node.path === activeFilePath;
     const isWalking = node.path === highlightedFilePath && !isActive;
     const fnCount = functionsByFile.get(node.path)?.length ?? 0;
+    const isUnloaded = node.file?.isLoaded === false;
 
     return (
       <button
@@ -127,6 +181,8 @@ export function FileExplorer({
             ? 'bg-emerald-500/12 text-[#E6EDF3]'
             : isWalking
             ? 'bg-sky-500/10 text-sky-200'
+            : isUnloaded
+            ? 'text-[#7F8EA3] hover:bg-[#1B2432] hover:text-[#E6EDF3]'
             : 'text-[#9AA7B8] hover:bg-[#1B2432] hover:text-[#E6EDF3]'
         }`}
       >
@@ -152,7 +208,18 @@ export function FileExplorer({
       {/* Explorer Header */}
       <div className="px-3 py-2.5 border-b border-[#232C3A] flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-[#C4CEDB] truncate">{t.explorer}</span>
-        <span className="text-[11px] text-[#6E7D91] tabular-nums shrink-0">{files.length}</span>
+        <span
+          className="text-[11px] text-[#6E7D91] tabular-nums shrink-0"
+          title={
+            isLazyRepo
+              ? language === 'fa'
+                ? 'حالت هوشمند بارگذاری در لحظه برای مخازن بزرگ'
+                : 'On-demand lazy loading active for large repository'
+              : undefined
+          }
+        >
+          {files.length.toLocaleString()}
+        </span>
       </div>
 
       {/* Quick Import Actions */}
@@ -193,7 +260,19 @@ export function FileExplorer({
       {/* Tree View */}
       <div className="flex-1 overflow-y-auto py-1.5" dir="ltr">
         {tree.length > 0 ? (
-          tree.map((node) => renderNode(node, 0))
+          <>
+            {tree.map((node) => renderNode(node, 0))}
+            {searchResultInfo.capped && (
+              <p
+                dir={language === 'fa' ? 'rtl' : 'ltr'}
+                className="px-3 py-2 text-[11px] text-[#6E7D91] border-t border-[#1E2735] mt-1"
+              >
+                {language === 'fa'
+                  ? `نمایش ${MAX_SEARCH_RESULTS.toLocaleString()} نتیجه اول از ${searchResultInfo.totalMatches.toLocaleString()} مورد`
+                  : `Showing first ${MAX_SEARCH_RESULTS.toLocaleString()} of ${searchResultInfo.totalMatches.toLocaleString()} matches`}
+              </p>
+            )}
+          </>
         ) : (
           <div className="px-4 py-10 text-center text-xs text-[#6E7D91] space-y-2" dir="auto">
             <FilePlus2 className="w-5 h-5 mx-auto opacity-60" />

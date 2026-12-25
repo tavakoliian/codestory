@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildLazyIndexFromTreeNodes,
   collectFullTreeViaApi,
   detectLanguageServer,
   extractRepositoryFromTarEntries,
+  fetchGitHubFilesBatch,
   isLikelyBinary,
   parseGitHubUrl,
   parseTarEntries,
+  resolveSubtreeSha,
   sanitizeRepoPath,
   shouldIgnoreDir,
   shouldIgnoreFile,
@@ -296,4 +299,76 @@ test('collectFullTreeViaApi falls back to iterative BFS when recursive tree is t
   assert.equal(paths.has('src/features/auth/login.ts'), true);
   assert.equal(paths.has('node_modules/huge.js'), false);
   assert.equal(calls.includes('sha-nm:flat'), false);
+});
+
+test('resolveSubtreeSha walks only subpath segments and returns null if missing', async () => {
+  const treeMap: Record<string, TreeApiResponse> = {
+    main: {
+      truncated: false,
+      tree: [{ path: 'compiler', type: 'tree', sha: 'sha-compiler' }],
+    },
+    'sha-compiler': {
+      truncated: false,
+      tree: [
+        { path: 'rustc_lexer', type: 'tree', sha: 'sha-lexer' },
+        { path: 'README.md', type: 'blob', size: 120 },
+      ],
+    },
+  };
+
+  const calls: string[] = [];
+  const fetcher = async (shaOrRef: string, recursive: boolean): Promise<TreeApiResponse> => {
+    calls.push(`${shaOrRef}:${recursive ? 'rec' : 'flat'}`);
+    return treeMap[shaOrRef] || { tree: [] };
+  };
+
+  const found = await resolveSubtreeSha(fetcher, 'main', 'compiler/rustc_lexer');
+  assert.equal(found, 'sha-lexer');
+  assert.deepEqual(calls, ['main:flat', 'sha-compiler:flat']);
+
+  const missing = await resolveSubtreeSha(fetcher, 'main', 'compiler/does_not_exist');
+  assert.equal(missing, null);
+});
+
+test('buildLazyIndexFromTreeNodes filters binaries/locks/large files, preserves parent dirs, and enforces caps', () => {
+  const nodes = [
+    { path: 'compiler/rustc_lexer/src/lib.rs', type: 'blob' as const, size: 1400 },
+    { path: 'compiler/rustc_lexer/src/cursor.rs', type: 'blob' as const, size: 900 },
+    { path: 'compiler/rustc_lexer/Cargo.toml', type: 'blob' as const, size: 300 },
+    { path: 'compiler/rustc_lexer/assets/diagram.png', type: 'blob' as const, size: 5000 },
+    { path: 'compiler/rustc_lexer/huge.rs', type: 'blob' as const, size: 2 * 1024 * 1024 },
+    { path: 'compiler/rustc_lexer/node_modules/x/index.js', type: 'blob' as const, size: 100 },
+    { path: 'library/core/src/lib.rs', type: 'blob' as const, size: 1200 },
+    { path: 'compiler/rustc_lexer/empty', type: 'tree' as const, sha: 'sha-empty' },
+  ];
+
+  const scoped = buildLazyIndexFromTreeNodes(nodes, 'compiler/rustc_lexer', false, {
+    maxLazyFiles: 2,
+    maxFileBytes: 500 * 1024,
+  });
+
+  assert.equal(scoped.stats.mode, 'lazy');
+  assert.equal(scoped.stats.truncated, true);
+  assert.equal(scoped.lazyFiles.length, 2);
+  assert.equal(scoped.stats.skippedBinary, 1);
+  assert.equal(scoped.stats.skippedLarge, 1);
+  assert.equal(scoped.stats.skippedIgnored, 1);
+  assert.ok(scoped.directories.includes('src'));
+  assert.ok(scoped.directories.includes('empty'));
+  assert.equal(scoped.lazyFiles.some(([p]) => p.includes('library/core')), false);
+});
+
+test('fetchGitHubFilesBatch rejects invalid owner, repo, ref, subPath, and empty paths', async () => {
+  await assert.rejects(() =>
+    fetchGitHubFilesBatch({ owner: '../bad', repo: 'rust', ref: 'main', paths: ['src/lib.rs'] })
+  );
+  await assert.rejects(() =>
+    fetchGitHubFilesBatch({ owner: 'rust-lang', repo: 'rust', ref: 'main/../evil', paths: ['src/lib.rs'] })
+  );
+  await assert.rejects(() =>
+    fetchGitHubFilesBatch({ owner: 'rust-lang', repo: 'rust', ref: 'main', subPath: '../../etc', paths: ['passwd'] })
+  );
+  await assert.rejects(() =>
+    fetchGitHubFilesBatch({ owner: 'rust-lang', repo: 'rust', ref: 'main', paths: ['../escape.rs'] })
+  );
 });

@@ -354,20 +354,22 @@ export function buildGroundedContext(
   const maxFileChars = options.maxFileChars ?? 11000;
   const maxRepoMapEntries = options.maxRepoMapEntries ?? 220;
 
-  const fileLineCounts: Record<string, number> = {};
-  for (const file of files) {
-    fileLineCounts[file.path] = file.content.split('\n').length;
-  }
-
   const repoMapText = buildCompactRepoMap(files, maxRepoMapEntries);
   if (files.length === 0) {
     return {
       repoMapText: '',
       selectedFiles: [],
       totalFiles: 0,
-      fileLineCounts,
+      fileLineCounts: {},
       expandedTerms: [],
     };
+  }
+
+  // Only inspect line counts for loaded files (skips empty lazy placeholders & avoids giant JSON payloads)
+  const fileLineCounts: Record<string, number> = {};
+  for (const file of files) {
+    if (file.isLoaded === false) continue;
+    fileLineCounts[file.path] = file.content.split('\n').length;
   }
 
   const { exactTerms, expandedTerms, wantsEntryPoint, wantsTests } = extractQueryTerms(question);
@@ -379,7 +381,8 @@ export function buildGroundedContext(
     fnsByFile.set(fn.filePath, list);
   }
 
-  const scoredFiles = files.map((file) => {
+  const loadedFiles = files.filter((file) => file.isLoaded !== false && file.content.length > 0);
+  const scoredFiles = loadedFiles.map((file) => {
     const lowerPath = file.path.toLowerCase();
     const lowerName = file.name.toLowerCase();
     const lowerContent = file.content.toLowerCase();
@@ -508,13 +511,118 @@ export function buildGroundedContext(
       isExcerpt,
     });
     totalCharsUsed += numberedContent.length;
+    if (totalCharsUsed >= maxTotalChars) break;
+  }
+
+  // Cap fileLineCounts payload cleanly (always includes all selectedFiles first)
+  const cappedLineCounts: Record<string, number> = {};
+  for (const sf of selectedFiles) {
+    cappedLineCounts[sf.filePath] = sf.lineCount;
+  }
+  let countAdded = Object.keys(cappedLineCounts).length;
+  for (const [fp, cnt] of Object.entries(fileLineCounts)) {
+    if (countAdded >= 800) break;
+    if (!(fp in cappedLineCounts)) {
+      cappedLineCounts[fp] = cnt;
+      countAdded++;
+    }
   }
 
   return {
     repoMapText,
     selectedFiles,
     totalFiles: files.length,
-    fileLineCounts,
+    fileLineCounts: cappedLineCounts,
     expandedTerms,
   };
+}
+
+/**
+ * Ultra-fast path & filename ranker designed for 50,000+ file lazy repositories.
+ * Runs purely on paths/loaded-functions without requiring file contents to be downloaded first!
+ */
+export function rankCandidateFilePaths(
+  question: string,
+  files: CodeFile[],
+  allFunctions: DetectedFunction[],
+  options: { maxCandidates?: number; activeFilePath?: string | null } = {}
+): string[] {
+  const maxCandidates = options.maxCandidates ?? 12;
+  if (files.length === 0) return [];
+
+  const { exactTerms, expandedTerms, wantsEntryPoint, wantsTests } = extractQueryTerms(question);
+  const fnsByFile = new Map<string, string[]>();
+  for (const fn of allFunctions) {
+    const arr = fnsByFile.get(fn.filePath) || [];
+    arr.push(fn.name.toLowerCase());
+    fnsByFile.set(fn.filePath, arr);
+  }
+
+  const scored: Array<{ path: string; score: number }> = [];
+  for (const file of files) {
+    const lowerPath = file.path.toLowerCase();
+    const lowerName = file.name.toLowerCase();
+    let score = 0;
+
+    for (const term of exactTerms) {
+      if (pathSegmentMatch(lowerName, term)) score += 28;
+      else if (pathSegmentMatch(lowerPath, term)) score += 16;
+    }
+
+    for (const term of expandedTerms) {
+      if (exactTerms.includes(term)) continue;
+      if (pathSegmentMatch(lowerName, term)) score += 12;
+      else if (pathSegmentMatch(lowerPath, term)) score += 8;
+    }
+
+    const fnNames = fnsByFile.get(file.path);
+    if (fnNames) {
+      for (const fnName of fnNames) {
+        if (exactTerms.some((t) => fnName === t || (t.length >= 3 && fnName.includes(t)))) {
+          score += 18;
+        } else if (expandedTerms.some((t) => t.length >= 4 && fnName.includes(t))) {
+          score += 8;
+        }
+      }
+    }
+
+    if (wantsEntryPoint) {
+      if (ENTRY_FILE_PATTERNS.some((re) => re.test(lowerPath))) score += 16;
+      if (/(^|\/)(compiler|library|cmd|pkg|src|internal|app|server|core)\//i.test(lowerPath)) {
+        score += 6;
+      }
+      if (/^(lib|mod|main|index)\.(rs|go|ts|tsx|js|py|c|cpp)$/i.test(lowerName)) {
+        score += 8;
+      }
+    }
+
+    if (options.activeFilePath && file.path === options.activeFilePath) {
+      score += 5;
+    }
+
+    // Prefer real source code files over docs/manifests/tests on ties
+    if (/\.(json|lock|yaml|yml|toml|txt|md)$/i.test(lowerName) && !exactTerms.some((t) => lowerName.includes(t))) {
+      score *= 0.65;
+    }
+    if (!wantsTests && TEST_FILE_PATTERN.test(lowerPath)) {
+      score *= 0.25;
+    }
+
+    // Prefer shallower, core files when scores tie
+    if (score > 0) {
+      const depth = lowerPath.split('/').length;
+      score += Math.max(0, 6 - depth) * 0.5;
+      scored.push({ path: file.path, score });
+    }
+  }
+
+  if (scored.length === 0) {
+    return files
+      .filter((f) => !TEST_FILE_PATTERN.test(f.path.toLowerCase()))
+      .slice(0, maxCandidates)
+      .map((f) => f.path);
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  return scored.slice(0, maxCandidates).map((s) => s.path);
 }

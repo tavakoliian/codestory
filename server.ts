@@ -5,7 +5,11 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { GitHubImportError, importGitHubRepository } from './server/githubImporter.ts';
+import {
+  GitHubImportError,
+  fetchGitHubFilesBatch,
+  importGitHubRepository,
+} from './server/githubImporter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -240,6 +244,26 @@ app.post('/api/github/import', async (req: Request, res: Response) => {
   try {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
     const result = await importGitHubRepository(rawUrl);
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GitHubImportError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    const apiErr = extractGeminiError(err, 'fa');
+    sendErrorResponse(res, apiErr);
+  }
+});
+
+// Route 1.2: On-demand lazy batch file loader (zero GitHub REST API quota via raw.githubusercontent.com)
+app.post('/api/github/files', async (req: Request, res: Response) => {
+  try {
+    const owner = typeof req.body?.owner === 'string' ? req.body.owner : '';
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo : '';
+    const ref = typeof req.body?.ref === 'string' ? req.body.ref : '';
+    const subPath = typeof req.body?.subPath === 'string' ? req.body.subPath : '';
+    const paths = Array.isArray(req.body?.paths) ? req.body.paths : [];
+    const result = await fetchGitHubFilesBatch({ owner, repo, ref, subPath, paths });
     res.json(result);
   } catch (err) {
     if (err instanceof GitHubImportError) {

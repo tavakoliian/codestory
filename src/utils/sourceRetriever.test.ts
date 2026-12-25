@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CodeFile } from '../types.ts';
 import { detectAllFunctions } from './codeAnalyzer.ts';
-import { buildGroundedContext, extractQueryTerms } from './sourceRetriever.ts';
+import {
+  buildGroundedContext,
+  extractQueryTerms,
+  rankCandidateFilePaths,
+} from './sourceRetriever.ts';
 
 function makeFile(path: string, content: string, language = 'go'): CodeFile {
   const parts = path.split('/');
@@ -87,4 +91,40 @@ test('buildGroundedContext excerpts huge files while preserving exact 1-based li
   assert.equal(bundle.selectedFiles[0].isExcerpt, true);
   assert.ok(bundle.selectedFiles[0].numberedContent.length <= 2600);
   assert.ok(bundle.selectedFiles[0].numberedContent.includes('280: func startContainerLifecycle'));
+});
+
+test('rankCandidateFilePaths ranks compiler lexer files above thousands of UI tests in lazy mode', () => {
+  const lazyFiles: CodeFile[] = [
+    { id: 'compiler/rustc_lexer/src/lib.rs', path: 'compiler/rustc_lexer/src/lib.rs', name: 'lib.rs', language: 'rust', content: '', isLoaded: false, size: 12000 },
+    { id: 'compiler/rustc_lexer/src/cursor.rs', path: 'compiler/rustc_lexer/src/cursor.rs', name: 'cursor.rs', language: 'rust', content: '', isLoaded: false, size: 4200 },
+    { id: 'compiler/rustc_parse/src/parser/mod.rs', path: 'compiler/rustc_parse/src/parser/mod.rs', name: 'mod.rs', language: 'rust', content: '', isLoaded: false, size: 22000 },
+    { id: 'README.md', path: 'README.md', name: 'README.md', language: 'markdown', content: '', isLoaded: false, size: 3000 },
+  ];
+  for (let i = 0; i < 1200; i++) {
+    const p = `tests/ui/case-${i}/test-${i}.rs`;
+    lazyFiles.push({ id: p, path: p, name: `test-${i}.rs`, language: 'rust', content: '', isLoaded: false, size: 500 });
+  }
+
+  const ranked = rankCandidateFilePaths('where is the rustc lexer cursor implemented?', lazyFiles, [], {
+    maxCandidates: 5,
+  });
+
+  assert.ok(ranked.length >= 2 && ranked.length <= 5);
+  assert.equal(ranked[0], 'compiler/rustc_lexer/src/cursor.rs');
+  assert.ok(ranked.includes('compiler/rustc_lexer/src/lib.rs'));
+  assert.ok(ranked.every((p) => !p.startsWith('tests/ui/')));
+});
+
+test('buildGroundedContext skips unloaded lazy placeholders and caps fileLineCounts at 800 entries', () => {
+  const files: CodeFile[] = [
+    { id: 'compiler/rustc_lexer/src/lib.rs', path: 'compiler/rustc_lexer/src/lib.rs', name: 'lib.rs', language: 'rust', content: '', isLoaded: false, size: 12000 },
+  ];
+  for (let i = 0; i < 950; i++) {
+    files.push(makeFile(`src/mod_${i}.rs`, `pub fn run_${i}() {}\n`, 'rust'));
+  }
+  const bundle = buildGroundedContext('lexer tokenize', files, [], { maxFiles: 3 });
+
+  assert.equal(bundle.selectedFiles.length, 3);
+  assert.ok(bundle.selectedFiles.every((f) => f.filePath !== 'compiler/rustc_lexer/src/lib.rs'));
+  assert.ok(Object.keys(bundle.fileLineCounts).length <= 800);
 });

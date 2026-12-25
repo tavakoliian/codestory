@@ -21,6 +21,17 @@ export interface CodeFile {
   name: string;
   language: string;
   content: string;
+  isLoaded?: boolean;
+  size?: number;
+}
+
+export interface GitHubRepoMeta {
+  owner: string;
+  repo: string;
+  branch: string;
+  subPath: string;
+  mode: 'full' | 'lazy';
+  truncated: boolean;
 }
 
 export interface FileTreeNode {
