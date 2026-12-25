@@ -131,6 +131,12 @@ export interface Translations {
   qaVoicePermissionDenied: string;
   qaVoiceEmpty: string;
   qaVoiceError: string;
+  qaStages: {
+    ranking: string;
+    fetching: string;
+    expanding_imports: string;
+    analyzing: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -290,6 +296,12 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     qaVoicePermissionDenied: 'دسترسی به میکروفون رد شد. لطفاً اجازه میکروفون را در مرورگر فعال کنید.',
     qaVoiceEmpty: 'صدای واضحی تشخیص داده نشد. لطفاً دوباره صحبت کنید.',
     qaVoiceError: 'تبدیل صدا به متن ناموفق بود. لطفاً دوباره تلاش کنید.',
+    qaStages: {
+      ranking: 'در حال یافتن فایل‌های مرتبط در پروژه...',
+      fetching: 'در حال دریافت فایل‌های انتخاب‌شده...',
+      expanding_imports: 'در حال دنبال‌کردن importهای مرتبط...',
+      analyzing: 'در حال بررسی و تحلیل فایل‌ها...',
+    },
   },
   en: {
     appName: 'CodeStory Studio',
@@ -447,5 +459,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     qaVoicePermissionDenied: 'Microphone permission was denied. Please allow microphone access in your browser.',
     qaVoiceEmpty: 'No clear speech was detected. Please try again.',
     qaVoiceError: 'Failed to transcribe audio. Please try again.',
+    qaStages: {
+      ranking: 'Finding relevant files in the project...',
+      fetching: 'Fetching selected files on demand...',
+      expanding_imports: 'Following related local imports...',
+      analyzing: 'Inspecting and analyzing source files...',
+    },
   },
 };

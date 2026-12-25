@@ -11,6 +11,7 @@ import type {
   GitHubRepoMeta,
   Language,
   PlaybackStatus,
+  QAProgressState,
   RightPanelMode,
   VoiceName,
   WalkthroughResult,
@@ -23,6 +24,7 @@ import {
   rankCandidateFilePaths,
 } from './utils/sourceRetriever';
 import { loadPreferences, savePreferences } from './utils/languages';
+import { readLocalFileAsTextSafe } from './utils/localImporter';
 import { TopBar } from './components/TopBar';
 import { AppAlertBanner } from './components/AppAlertBanner';
 import { FileExplorer } from './components/FileExplorer';
@@ -30,7 +32,7 @@ import { CodeEditor } from './components/CodeEditor';
 import { PlaybackControls } from './components/PlaybackControls';
 import { TeacherPanel } from './components/TeacherPanel';
 import { BottomPanel } from './components/BottomPanel';
-import { ImportModal } from './components/ImportModal';
+import { ImportModal, type LocalImportMeta } from './components/ImportModal';
 import { SampleInputModal } from './components/SampleInputModal';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -66,6 +68,7 @@ export default function App() {
 
   const filesRef = useRef<CodeFile[]>([]);
   const githubMetaRef = useRef<GitHubRepoMeta | null>(null);
+  const localFileHandlesRef = useRef<Map<string, File>>(new Map());
   const workspaceVersionRef = useRef<number>(0);
   const loadingFilePathsRef = useRef<Set<string>>(new Set());
 
@@ -89,6 +92,7 @@ export default function App() {
   // Source-grounded Code Q&A state
   const [qaMessages, setQaMessages] = useState<CodeQAMessage[]>([]);
   const [qaLoading, setQaLoading] = useState<boolean>(false);
+  const [qaProgress, setQaProgress] = useState<QAProgressState | null>(null);
   const [qaError, setQaError] = useState<string | null>(null);
   const [focusedLocation, setFocusedLocation] = useState<{
     filePath: string;
@@ -345,13 +349,105 @@ export default function App() {
       errors: Array<{ path: string; error: string }>;
     }> => {
       const meta = metaOverride ?? githubMetaRef.current;
+      const localHandles = localFileHandlesRef.current;
       const reqVersion = workspaceVersionRef.current;
       const currentSnapshot = filesRef.current;
-      if (!meta || paths.length === 0) {
+      if (paths.length === 0) {
         return { updatedFiles: currentSnapshot, loadedCount: 0, errors: [] };
       }
 
       const unique = Array.from(new Set(paths)).filter(Boolean).slice(0, 20);
+
+      // Local lazy mode fast-path: read directly from in-browser File handles (0 server calls!)
+      if (!meta && localHandles.size > 0) {
+        for (const p of unique) loadingFilePathsRef.current.add(p);
+        try {
+          const loadedMap = new Map<string, { content: string; size: number }>();
+          const errors: Array<{ path: string; error: string }> = [];
+
+          await Promise.all(
+            unique.map(async (filePath) => {
+              const handle = localHandles.get(filePath);
+              if (!handle) {
+                errors.push({
+                  path: filePath,
+                  error:
+                    language === 'fa'
+                      ? 'مرجع فایل محلی در دسترس نیست.'
+                      : 'Local file handle is unavailable.',
+                });
+                return;
+              }
+              try {
+                const res = await readLocalFileAsTextSafe(handle);
+                if (!res.ok) {
+                  errors.push({
+                    path: filePath,
+                    error:
+                      language === 'fa'
+                        ? 'این فایل باینری است و قابل نمایش متنی نیست.'
+                        : 'This file is binary and cannot be displayed as text.',
+                  });
+                  return;
+                }
+                loadedMap.set(filePath, { content: res.content, size: handle.size });
+              } catch {
+                errors.push({
+                  path: filePath,
+                  error:
+                    language === 'fa'
+                      ? 'خطا در خواندن فایل محلی.'
+                      : 'Failed to read local file.',
+                });
+              }
+            })
+          );
+
+          if (workspaceVersionRef.current !== reqVersion) {
+            return { updatedFiles: filesRef.current, loadedCount: 0, errors: [] };
+          }
+
+          if (loadedMap.size === 0) {
+            return { updatedFiles: filesRef.current, loadedCount: 0, errors };
+          }
+
+          const nextSnapshot = filesRef.current.map((file) => {
+            const loaded = loadedMap.get(file.path);
+            if (!loaded) return file;
+            return {
+              ...file,
+              content: loaded.content,
+              size: loaded.size,
+              isLoaded: true,
+            };
+          });
+          filesRef.current = nextSnapshot;
+          setFiles((prev) =>
+            prev.map((file) => {
+              const loaded = loadedMap.get(file.path);
+              if (!loaded) return file;
+              return {
+                ...file,
+                content: loaded.content,
+                size: loaded.size,
+                isLoaded: true,
+              };
+            })
+          );
+          return {
+            updatedFiles: nextSnapshot,
+            loadedCount: loadedMap.size,
+            errors,
+          };
+        } finally {
+          for (const p of unique) loadingFilePathsRef.current.delete(p);
+        }
+      }
+
+      if (!meta) {
+        return { updatedFiles: currentSnapshot, loadedCount: 0, errors: [] };
+      }
+
       for (const p of unique) loadingFilePathsRef.current.add(p);
 
       try {
@@ -467,7 +563,7 @@ export default function App() {
   // Trigger on-demand loading for a single lazy file in the editor
   const fetchSingleLazyFile = useCallback(
     async (filePath: string) => {
-      if (!githubMetaRef.current) return;
+      if (!githubMetaRef.current && !localFileHandlesRef.current.has(filePath)) return;
       const reqVersion = workspaceVersionRef.current;
       setLoadingFilePath(filePath);
       setFileLoadError(null);
@@ -490,7 +586,10 @@ export default function App() {
       setOpenTabPaths((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
       setActiveFilePath(filePath);
       setFileLoadError(null);
-      if (target.isLoaded === false && githubMetaRef.current) {
+      if (
+        target.isLoaded === false &&
+        (githubMetaRef.current || localFileHandlesRef.current.has(filePath))
+      ) {
         void fetchSingleLazyFile(filePath);
       }
     },
@@ -932,7 +1031,8 @@ export default function App() {
     preferredEntry?: string,
     sampleInput?: string,
     newDirectories: string[] = [],
-    newGithubMeta?: GitHubRepoMeta | null
+    newGithubMeta?: GitHubRepoMeta | null,
+    localMeta?: LocalImportMeta | null
   ) => {
     stopAudio();
     activeRunTokenRef.current += 1;
@@ -942,6 +1042,7 @@ export default function App() {
     const nextVersion = workspaceVersionRef.current + 1;
     workspaceVersionRef.current = nextVersion;
     githubMetaRef.current = newGithubMeta || null;
+    localFileHandlesRef.current = localMeta?.handles ? new Map(localMeta.handles) : new Map();
     filesRef.current = newFiles;
 
     setWorkspaceVersion(nextVersion);
@@ -958,27 +1059,37 @@ export default function App() {
     setTtsError(null);
     setQaMessages([]);
     setQaLoading(false);
+    setQaProgress(null);
     setQaError(null);
     setFocusedLocation(null);
     setDefaultSampleInput(sampleInput || '');
 
-    if (newGithubMeta?.mode === 'lazy') {
-      // Do not eagerly download an arbitrary file on giant repos; let users browse, search, or ask!
+    const isLazyLocal = localMeta?.mode === 'lazy';
+    if (newGithubMeta?.mode === 'lazy' || isLazyLocal) {
+      // Do not eagerly load an arbitrary file on giant repos; let users browse, search, or ask!
       setOpenTabPaths([]);
       setActiveFilePath(null);
       const countText = newFiles.length.toLocaleString();
+      const isTruncated = Boolean(newGithubMeta?.truncated || localMeta?.truncated);
       setAppAlert({
         id: `lazy-info-${Date.now()}`,
         severity: 'warning',
         source: 'github',
-        message:
-          language === 'fa'
-            ? newGithubMeta.truncated
-              ? `این مخزن بسیار بزرگ است و ${countText} فایل در حالت هوشمند (Lazy) فهرست شد (سقف درختی گیت‌هاب). هر فایلی را کلیک کنید یا در بخش «پرسش از کد» سؤال بپرسید تا محتوای آن در لحظه دریافت شود.`
-              : `این مخزن با ${countText} فایل در حالت هوشمند (Lazy) بارگذاری شد. برای سرعت بالا، محتوای هر فایل هنگام کلیک یا پرسش در لحظه دریافت می‌شود.`
-            : newGithubMeta.truncated
-            ? `This giant repository was indexed in Lazy mode (${countText} files, GitHub tree API cap reached). Click any file or use Ask Code to fetch files on demand.`
-            : `Loaded ${countText} files in Lazy mode. File contents are fetched on demand when you click them or ask a question.`,
+        message: isLazyLocal
+          ? language === 'fa'
+            ? isTruncated
+              ? `این پوشه محلی بسیار بزرگ است و ${countText} فایل در حالت هوشمند (Lazy) فهرست شد. هر فایلی را کلیک کنید یا در «پرسش از کد» سؤال بپرسید تا همان لحظه از سیستم خوانده شود.`
+              : `این پوشه محلی با ${countText} فایل بدون از قلم افتادن در حالت هوشمند (Lazy) فهرست شد. برای سرعت بالا، محتوای هر فایل هنگام کلیک یا پرسش در لحظه خوانده می‌شود.`
+            : isTruncated
+            ? `This large local folder was indexed in Lazy mode (${countText} files, cap reached). Click any file or use Ask Code to read it on demand.`
+            : `Indexed all ${countText} local files in Lazy mode. File contents are read on demand when you click them or ask a question.`
+          : language === 'fa'
+          ? isTruncated
+            ? `این مخزن بسیار بزرگ است و ${countText} فایل در حالت هوشمند (Lazy) فهرست شد (سقف درختی گیت‌هاب). هر فایلی را کلیک کنید یا در بخش «پرسش از کد» سؤال بپرسید تا محتوای آن در لحظه دریافت شود.`
+            : `این مخزن با ${countText} فایل در حالت هوشمند (Lazy) بارگذاری شد. برای سرعت بالا، محتوای هر فایل هنگام کلیک یا پرسش در لحظه دریافت می‌شود.`
+          : isTruncated
+          ? `This giant repository was indexed in Lazy mode (${countText} files, GitHub tree API cap reached). Click any file or use Ask Code to fetch files on demand.`
+          : `Loaded ${countText} files in Lazy mode. File contents are fetched on demand when you click them or ask a question.`,
       });
     } else {
       setAppAlert((prev) => (prev?.source === 'github' ? null : prev));
@@ -1013,13 +1124,16 @@ export default function App() {
       setRightPanelMode('qa');
       setQaError(null);
       setQaLoading(true);
+      setQaProgress({ stage: 'ranking', files: [] });
       setQaMessages((prev) => [...prev, userMsg]);
 
       try {
         let contextFilesSource = filesRef.current;
         let contextFunctions = allFunctions;
+        const isLazyWorkspace =
+          githubMetaRef.current?.mode === 'lazy' || localFileHandlesRef.current.size > 0;
 
-        if (githubMetaRef.current?.mode === 'lazy') {
+        if (isLazyWorkspace) {
           // Pass 1: IDF + boundary-safe + CamelCase-aware path ranking across all 50k+ paths
           const candidates = rankCandidateFilePaths(trimmed, contextFilesSource, contextFunctions, {
             maxCandidates: 12,
@@ -1030,6 +1144,9 @@ export default function App() {
             return f && f.isLoaded === false;
           });
           if (unloaded.length > 0) {
+            if (qaRequestTokenRef.current === reqToken) {
+              setQaProgress({ stage: 'fetching', files: unloaded });
+            }
             const fetchRes = await loadLazyFiles(unloaded);
             if (qaRequestTokenRef.current !== reqToken) return;
             contextFilesSource = fetchRes.updatedFiles;
@@ -1042,6 +1159,9 @@ export default function App() {
           );
           const importedExtras = extractLocalImportCandidates(seedFiles, contextFilesSource, 6);
           if (importedExtras.length > 0) {
+            if (qaRequestTokenRef.current === reqToken) {
+              setQaProgress({ stage: 'expanding_imports', files: importedExtras });
+            }
             const extraRes = await loadLazyFiles(importedExtras);
             if (qaRequestTokenRef.current !== reqToken) return;
             contextFilesSource = extraRes.updatedFiles;
@@ -1058,6 +1178,13 @@ export default function App() {
           maxTotalChars: 52000,
           maxFileChars: 11000,
         });
+
+        if (qaRequestTokenRef.current === reqToken) {
+          setQaProgress({
+            stage: 'analyzing',
+            files: bundle.selectedFiles.map((f) => f.filePath),
+          });
+        }
 
         const resp = await fetch('/api/ask-code', {
           method: 'POST',
@@ -1129,6 +1256,7 @@ export default function App() {
       } finally {
         if (qaRequestTokenRef.current === reqToken) {
           setQaLoading(false);
+          setQaProgress(null);
         }
       }
     },
@@ -1139,6 +1267,7 @@ export default function App() {
     qaRequestTokenRef.current += 1;
     setQaMessages([]);
     setQaLoading(false);
+    setQaProgress(null);
     setQaError(null);
     setFocusedLocation(null);
   }, []);
@@ -1405,6 +1534,7 @@ export default function App() {
               totalFilesCount={files.length}
               qaMessages={qaMessages}
               qaLoading={qaLoading}
+              qaProgress={qaProgress}
               qaError={qaError}
               activeModel={analysisModel}
               allFunctions={allFunctions}

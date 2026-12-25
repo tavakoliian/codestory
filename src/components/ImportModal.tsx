@@ -2,9 +2,24 @@ import { useRef, useState, type DragEvent } from 'react';
 import { FolderInput, Github, Loader2, Upload, X } from 'lucide-react';
 import type { CodeFile, GitHubRepoMeta, Language } from '../types';
 import type { Translations } from '../i18n/translations';
-import { detectLanguage, isReadableTextExtension } from '../utils/languages';
+import {
+  LOCAL_IMPORT_LIMITS,
+  classifyLocalCandidates,
+  collectDroppedEntries,
+  detectLocalProjectName,
+  readLocalFileAsTextSafe,
+  type DropFileSystemEntry,
+} from '../utils/localImporter';
 
 type LazyFileTuple = [path: string, language: string, size: number];
+
+export interface LocalImportMeta {
+  mode: 'full' | 'lazy';
+  handles: Map<string, File>;
+  skippedBinary: number;
+  skippedLarge: number;
+  truncated: boolean;
+}
 
 interface ImportModalProps {
   t: Translations;
@@ -17,7 +32,8 @@ interface ImportModalProps {
     entryFile?: string,
     defaultSampleInput?: string,
     directories?: string[],
-    githubMeta?: GitHubRepoMeta | null
+    githubMeta?: GitHubRepoMeta | null,
+    localMeta?: LocalImportMeta | null
   ) => void;
 }
 
@@ -31,6 +47,7 @@ export function ImportModal({
   const [tab, setTab] = useState<'github' | 'local'>(initialTab);
   const [githubUrl, setGithubUrl] = useState('');
   const [loading, setLoading] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -93,7 +110,12 @@ export function ImportModal({
         : (data.files || []).map((f) => ({ ...f, isLoaded: true }));
 
       if (!resp.ok || (loadedFiles.length === 0 && !data.directories?.length)) {
-        setError(data.error || 'Import failed.');
+        setError(
+          data.error ||
+            (language === 'fa'
+              ? 'دریافت مخزن گیت‌هاب ناموفق بود.'
+              : 'GitHub import failed.')
+        );
         return;
       }
 
@@ -129,21 +151,12 @@ export function ImportModal({
     }
   };
 
-  const ingestFileList = async (fileList: FileList | File[]) => {
-    const MAX_LOCAL_FILES = 2500;
-    const MAX_LOCAL_FILE_BYTES = 500 * 1024;
-    const MAX_LOCAL_TOTAL_BYTES = 20 * 1024 * 1024;
-
-    const arr = Array.from(fileList);
-    const readable = arr.filter((file) => {
-      const relPath =
-        (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      if (/(^|\/)(node_modules|\.git|__pycache__|\.venv|venv)(\/|$)/.test(relPath)) return false;
-      if (file.size > MAX_LOCAL_FILE_BYTES) return false;
-      return isReadableTextExtension(file.name);
-    });
-
-    if (readable.length === 0) {
+  const finalizeLocalCandidates = async (
+    rawItems: Array<{ relativePath: string; file: File }>,
+    extraDirectories: string[] = []
+  ) => {
+    const classified = classifyLocalCandidates(rawItems, extraDirectories);
+    if (classified.entries.length === 0 && classified.directories.length === 0) {
       setError(
         language === 'fa'
           ? 'فایل کد متنی معتبری در انتخاب شما پیدا نشد.'
@@ -152,60 +165,179 @@ export function ImportModal({
       return;
     }
 
-    setLoading(true);
-    setError(null);
-    try {
-      const loaded: CodeFile[] = [];
-      const dirSet = new Set<string>();
-      let totalBytes = 0;
+    const projectName = detectLocalProjectName(classified.entries.map((e) => e.path));
 
-      for (const file of readable.slice(0, MAX_LOCAL_FILES)) {
-        if (totalBytes + file.size > MAX_LOCAL_TOTAL_BYTES) break;
-        const rawPath =
-          (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-        const cleanPath = rawPath.replace(/^\/+/, '');
-        const parts = cleanPath.split('/');
-        let built = '';
-        for (let i = 0; i < parts.length - 1; i++) {
-          built = built ? `${built}/${parts[i]}` : parts[i];
-          dirSet.add(built);
-        }
-        const content = await file.text();
-        totalBytes += file.size;
-        loaded.push({
-          id: cleanPath,
-          path: cleanPath,
-          name: file.name,
-          language: detectLanguage(cleanPath),
-          content,
-          isLoaded: true,
-          size: file.size,
-        });
-      }
-      const rootFolder = loaded[0]?.path.includes('/')
-        ? loaded[0].path.split('/')[0]
-        : 'local-project';
+    // Giant local repo fast-path: index metadata instantly & read files on demand from browser File handles!
+    if (classified.mode === 'lazy') {
+      const handles = new Map<string, File>();
+      const lazyFiles: CodeFile[] = classified.entries.map((entry) => {
+        handles.set(entry.path, entry.file);
+        return {
+          id: entry.path,
+          path: entry.path,
+          name: entry.name,
+          language: entry.language,
+          content: '',
+          isLoaded: false,
+          size: entry.size,
+        };
+      });
+
       onProjectLoaded(
-        rootFolder,
-        loaded,
+        projectName,
+        lazyFiles,
         undefined,
         undefined,
-        Array.from(dirSet),
-        null
+        classified.directories,
+        null,
+        {
+          mode: 'lazy',
+          handles,
+          skippedBinary: classified.skippedBinary,
+          skippedLarge: classified.skippedLarge,
+          truncated: classified.truncated,
+        }
       );
       onClose();
+      return;
+    }
+
+    // Normal/medium local repo: read eagerly in parallel batches with null-byte binary protection
+    const loaded: CodeFile[] = [];
+    let skippedBinary = classified.skippedBinary;
+    const total = classified.entries.length;
+    const batchSize = LOCAL_IMPORT_LIMITS.readConcurrency;
+
+    for (let i = 0; i < total; i += batchSize) {
+      const batch = classified.entries.slice(i, i + batchSize);
+      const batchResults = await Promise.all(
+        batch.map(async (entry) => {
+          const readRes = await readLocalFileAsTextSafe(entry.file);
+          if (!readRes.ok) {
+            return null;
+          }
+          return {
+            id: entry.path,
+            path: entry.path,
+            name: entry.name,
+            language: entry.language,
+            content: readRes.content,
+            isLoaded: true,
+            size: entry.size,
+          } satisfies CodeFile;
+        })
+      );
+
+      for (const item of batchResults) {
+        if (!item) {
+          skippedBinary += 1;
+          continue;
+        }
+        loaded.push(item);
+      }
+
+      if (total > 80) {
+        const done = Math.min(total, i + batch.length);
+        setProgressText(
+          language === 'fa'
+            ? `در حال خواندن فایل‌های محلی... (${done.toLocaleString()} / ${total.toLocaleString()})`
+            : `Reading local files... (${done.toLocaleString()} / ${total.toLocaleString()})`
+        );
+      }
+    }
+
+    if (loaded.length === 0 && classified.directories.length === 0) {
+      setError(
+        language === 'fa'
+          ? 'فایل کد متنی معتبری در انتخاب شما پیدا نشد.'
+          : 'No readable source code files were found in your selection.'
+      );
+      return;
+    }
+
+    loaded.sort((a, b) => a.path.localeCompare(b.path));
+    onProjectLoaded(
+      projectName,
+      loaded,
+      undefined,
+      undefined,
+      classified.directories,
+      null,
+      {
+        mode: 'full',
+        handles: new Map(),
+        skippedBinary,
+        skippedLarge: classified.skippedLarge,
+        truncated: classified.truncated,
+      }
+    );
+    onClose();
+  };
+
+  const ingestFileList = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList);
+    if (arr.length === 0) return;
+
+    setLoading(true);
+    setProgressText(null);
+    setError(null);
+    try {
+      const rawItems = arr.map((file) => ({
+        relativePath:
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+        file,
+      }));
+      await finalizeLocalCandidates(rawItems);
     } catch {
       setError(
         language === 'fa' ? 'خطا در خواندن فایل‌های محلی.' : 'Failed to read local files.'
       );
     } finally {
       setLoading(false);
+      setProgressText(null);
     }
   };
 
   const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragging(false);
+
+    // Traverse dropped directories recursively via FileSystemEntry API (fixes Chrome/Firefox
+    // dropping folders as empty 0-byte items and loops readEntries() past the 100-item cap!)
+    const items = e.dataTransfer.items;
+    if (items && items.length > 0) {
+      const rootEntries: DropFileSystemEntry[] = [];
+      for (const item of Array.from(items)) {
+        const withEntry = item as DataTransferItem & {
+          webkitGetAsEntry?: () => DropFileSystemEntry | null;
+        };
+        if (typeof withEntry.webkitGetAsEntry === 'function') {
+          const entry = withEntry.webkitGetAsEntry();
+          if (entry) rootEntries.push(entry);
+        }
+      }
+
+      if (rootEntries.length > 0) {
+        setLoading(true);
+        setError(null);
+        setProgressText(
+          language === 'fa' ? 'در حال پیمایش پوشه‌ها...' : 'Scanning dropped folders...'
+        );
+        try {
+          const { files, directories } = await collectDroppedEntries(rootEntries);
+          await finalizeLocalCandidates(files, directories);
+        } catch {
+          setError(
+            language === 'fa' ? 'خطا در خواندن پوشه رهاشده.' : 'Failed to read dropped folder.'
+          );
+        } finally {
+          setLoading(false);
+          setProgressText(null);
+        }
+        return;
+      }
+    }
+
     if (e.dataTransfer.files?.length) {
       await ingestFileList(e.dataTransfer.files);
     }
@@ -358,6 +490,13 @@ export function ImportModal({
                   </button>
                 </div>
 
+                {progressText && (
+                  <p className="mt-4 inline-flex items-center gap-2 text-xs text-emerald-300">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{progressText}</span>
+                  </p>
+                )}
+
                 {/* Hidden file inputs */}
                 <input
                   ref={folderInputRef}
@@ -366,7 +505,9 @@ export function ImportModal({
                   webkitdirectory="true"
                   className="hidden"
                   onChange={(e) => {
-                    if (e.target.files) void ingestFileList(e.target.files);
+                    const selected = e.target.files ? Array.from(e.target.files) : [];
+                    e.currentTarget.value = '';
+                    if (selected.length > 0) void ingestFileList(selected);
                   }}
                 />
                 <input
@@ -375,7 +516,9 @@ export function ImportModal({
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    if (e.target.files) void ingestFileList(e.target.files);
+                    const selected = e.target.files ? Array.from(e.target.files) : [];
+                    e.currentTarget.value = '';
+                    if (selected.length > 0) void ingestFileList(selected);
                   }}
                 />
               </div>

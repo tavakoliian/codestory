@@ -19,6 +19,7 @@ import type {
   CodeReference,
   DetectedFunction,
   Language,
+  QAProgressState,
 } from '../types';
 import type { Translations } from '../i18n/translations';
 
@@ -29,6 +30,7 @@ interface CodeQAPanelProps {
   totalFilesCount: number;
   messages: CodeQAMessage[];
   loading: boolean;
+  qaProgress?: QAProgressState | null;
   error: string | null;
   activeModel: string;
   allFunctions: DetectedFunction[];
@@ -141,6 +143,7 @@ export function CodeQAPanel({
   totalFilesCount,
   messages,
   loading,
+  qaProgress,
   error,
   activeModel,
   allFunctions,
@@ -155,6 +158,19 @@ export function CodeQAPanel({
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [activeFileTicker, setActiveFileTicker] = useState(0);
+
+  const progressFiles = qaProgress?.files ?? [];
+  const progressKey = `${qaProgress?.stage ?? 'idle'}:${progressFiles.join('|')}`;
+
+  useEffect(() => {
+    setActiveFileTicker(0);
+    if (!loading || progressFiles.length <= 1) return;
+    const id = window.setInterval(() => {
+      setActiveFileTicker((prev) => (prev + 1) % progressFiles.length);
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [loading, progressKey, progressFiles.length]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -639,10 +655,36 @@ export function CodeQAPanel({
             )}
 
             {loading && (
-              <div className="p-3.5 rounded-xl bg-[#0F141B] border border-[#232C3A] flex items-center gap-2.5 animate-fade-up">
-                <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-xs text-[#E6EDF3]">{t.qaThinking}</p>
+              <div
+                data-testid="qa-loading-card"
+                className="p-3.5 rounded-xl bg-[#0F141B] border border-[#232C3A] flex items-start gap-2.5 animate-fade-up"
+              >
+                <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-[#E6EDF3] truncate">
+                      {qaProgress ? t.qaStages[qaProgress.stage] : t.qaThinking}
+                    </p>
+                    {progressFiles.length > 0 && (
+                      <span
+                        dir="ltr"
+                        className="text-[10px] code-font tabular-nums text-sky-400/90 shrink-0"
+                      >
+                        {Math.min(activeFileTicker + 1, progressFiles.length)}/{progressFiles.length}
+                      </span>
+                    )}
+                  </div>
+                  {progressFiles.length > 0 && (
+                    <p
+                      key={`${progressFiles[activeFileTicker % progressFiles.length]}-${activeFileTicker}`}
+                      dir="ltr"
+                      title={progressFiles[activeFileTicker % progressFiles.length]}
+                      data-testid="qa-loading-file"
+                      className="text-[11px] text-sky-300 code-font truncate animate-fade-up"
+                    >
+                      {progressFiles[activeFileTicker % progressFiles.length]}
+                    </p>
+                  )}
                   <p className="text-[10px] text-[#6E7D91] code-font truncate" dir="ltr">
                     {activeModel}
                   </p>

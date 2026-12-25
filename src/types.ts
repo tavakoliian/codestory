@@ -165,6 +165,11 @@ export interface CodeQAMessage {
   createdAt: number;
 }
 
+export interface QAProgressState {
+  stage: 'ranking' | 'fetching' | 'expanding_imports' | 'analyzing';
+  files: string[];
+}
+
 export interface AppAlert {
   id: string;
   severity: 'error' | 'warning';

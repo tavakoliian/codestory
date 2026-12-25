@@ -52,6 +52,7 @@ export function detectLanguage(filePath: string): string {
   if (baseName === 'dockerfile' || baseName.startsWith('dockerfile.')) return 'dockerfile';
   if (baseName === 'makefile' || baseName === 'justfile') return 'makefile';
   if (baseName === 'gemfile' || baseName === 'rakefile') return 'ruby';
+  if (baseName === 'procfile' || baseName.startsWith('.env')) return 'plaintext';
   const ext = baseName.includes('.') ? baseName.split('.').pop() || '' : '';
   switch (ext) {
     case 'ts':
@@ -99,6 +100,8 @@ export function detectLanguage(filePath: string): string {
       return 'dart';
     case 'lua':
       return 'lua';
+    case 'zig':
+      return 'rust';
     case 'sql':
     case 'prisma':
       return 'sql';
@@ -128,10 +131,16 @@ export function detectLanguage(filePath: string): string {
     case 'ini':
     case 'cfg':
     case 'conf':
+    case 'tf':
+    case 'hcl':
+    case 'proto':
       return 'toml';
     case 'sh':
     case 'bash':
     case 'zsh':
+    case 'fish':
+    case 'ps1':
+    case 'bat':
       return 'shell';
     case 'md':
     case 'mdx':
@@ -282,10 +291,27 @@ export function buildFileTree(files: CodeFile[], directories: string[] = []): Fi
 
 export function isReadableTextExtension(fileName: string): boolean {
   const lower = fileName.toLowerCase();
-  const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
+  const baseName = lower.split('/').pop() || lower;
+  if (
+    baseName === 'dockerfile' ||
+    baseName.startsWith('dockerfile.') ||
+    baseName === 'makefile' ||
+    baseName === 'justfile' ||
+    baseName === 'gemfile' ||
+    baseName === 'rakefile' ||
+    baseName === 'procfile' ||
+    baseName.startsWith('.env') ||
+    baseName === 'readme' ||
+    baseName === 'license'
+  ) {
+    return true;
+  }
+  const ext = baseName.includes('.') ? baseName.split('.').pop() || '' : '';
   const allowed = new Set([
     'ts',
     'tsx',
+    'mts',
+    'cts',
     'js',
     'jsx',
     'mjs',
@@ -295,22 +321,55 @@ export function isReadableTextExtension(fileName: string): boolean {
     'rs',
     'java',
     'kt',
+    'kts',
+    'scala',
     'cs',
     'c',
     'h',
     'cpp',
+    'cc',
+    'cxx',
     'hpp',
     'php',
     'rb',
     'swift',
+    'dart',
+    'lua',
+    'zig',
     'sql',
+    'prisma',
+    'graphql',
+    'gql',
     'html',
+    'htm',
+    'vue',
+    'svelte',
+    'astro',
+    'xml',
+    'svg',
     'css',
     'scss',
+    'sass',
+    'less',
     'json',
+    'jsonc',
     'yaml',
     'yml',
+    'toml',
+    'ini',
+    'cfg',
+    'conf',
+    'tf',
+    'hcl',
+    'proto',
+    'sh',
+    'bash',
+    'zsh',
+    'fish',
+    'ps1',
+    'bat',
     'md',
+    'mdx',
     'txt',
   ]);
   return allowed.has(ext);

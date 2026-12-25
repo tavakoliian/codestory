@@ -20,6 +20,7 @@ import type {
   DetectedFunction,
   Language,
   PlaybackStatus,
+  QAProgressState,
   RightPanelMode,
   WalkthroughResult,
   WalkthroughStep,
@@ -51,6 +52,7 @@ interface TeacherPanelProps {
   totalFilesCount: number;
   qaMessages: CodeQAMessage[];
   qaLoading: boolean;
+  qaProgress?: QAProgressState | null;
   qaError: string | null;
   activeModel: string;
   allFunctions: DetectedFunction[];
@@ -86,6 +88,7 @@ export function TeacherPanel({
   totalFilesCount,
   qaMessages,
   qaLoading,
+  qaProgress,
   qaError,
   activeModel,
   allFunctions,
@@ -189,6 +192,7 @@ export function TeacherPanel({
           totalFilesCount={totalFilesCount}
           messages={qaMessages}
           loading={qaLoading}
+          qaProgress={qaProgress}
           error={qaError}
           activeModel={activeModel}
           allFunctions={allFunctions}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_IMPORT_LIMITS,
   buildLazyIndexFromTreeNodes,
   collectFullTreeViaApi,
   detectLanguageServer,
@@ -9,6 +10,7 @@ import {
   isLikelyBinary,
   parseGitHubUrl,
   parseTarEntries,
+  resolveBranchAndSubPath,
   resolveSubtreeSha,
   sanitizeRepoPath,
   shouldIgnoreDir,
@@ -371,4 +373,105 @@ test('fetchGitHubFilesBatch rejects invalid owner, repo, ref, subPath, and empty
   await assert.rejects(() =>
     fetchGitHubFilesBatch({ owner: 'rust-lang', repo: 'rust', ref: 'main', paths: ['../escape.rs'] })
   );
+});
+
+test('resolveBranchAndSubPath skips /branches API when URL matches defaultBranch or skipBranchesLookup is set', async () => {
+  let called = 0;
+  const mockFetcher = async () => {
+    called += 1;
+    return new Response(JSON.stringify([{ name: 'release/1.80' }, { name: 'main' }]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  // Matches defaultBranch -> 0 REST API calls!
+  const fast = await resolveBranchAndSubPath(
+    'rust-lang',
+    'rust',
+    ['master', 'compiler', 'rustc_lexer'],
+    'master',
+    {},
+    { fetcher: mockFetcher }
+  );
+  assert.deepEqual(fast, { ref: 'master', subPath: 'compiler/rustc_lexer' });
+  assert.equal(called, 0);
+
+  // Rate-limited skip -> 0 REST API calls!
+  const skipped = await resolveBranchAndSubPath(
+    'rust-lang',
+    'rust',
+    ['feature', 'compiler'],
+    'master',
+    {},
+    { skipBranchesLookup: true, fetcher: mockFetcher }
+  );
+  assert.deepEqual(skipped, { ref: 'feature', subPath: 'compiler' });
+  assert.equal(called, 0);
+
+  // Non-default slash branch -> resolves via /branches in 1 call
+  const slash = await resolveBranchAndSubPath(
+    'acme',
+    'repo',
+    ['release', '1.80', 'src', 'core'],
+    'main',
+    {},
+    { fetcher: mockFetcher }
+  );
+  assert.deepEqual(slash, { ref: 'release/1.80', subPath: 'src/core' });
+  assert.equal(called, 1);
+});
+
+test('lazy index cap supports 100k files so rust-lang/rust-scale repos do not truncate at 60k', () => {
+  assert.ok(DEFAULT_IMPORT_LIMITS.maxLazyFiles >= 100000);
+  const nodes = Array.from({ length: 65000 }, (_, i) => ({
+    path: `src/dir_${Math.floor(i / 500)}/file_${i}.rs`,
+    type: 'blob',
+    size: 512,
+  }));
+  const res = buildLazyIndexFromTreeNodes(nodes, '', false);
+  assert.equal(res.lazyFiles.length, 65000);
+  assert.equal(res.stats.truncated, false);
+});
+
+test('parseTarEntries extracts V7 contiguous files (typeFlag 7)', () => {
+  const payload = Buffer.from('pub fn hello() {}\n', 'utf8');
+  const header = buildTarHeader('repo-main/src/lib.rs', payload.length, '7');
+  const archive = Buffer.concat([header, padBlock(payload), Buffer.alloc(1024, 0)]);
+  const entries = parseTarEntries(archive);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].type, 'file');
+  assert.equal(entries[0].content.toString('utf8'), 'pub fn hello() {}\n');
+});
+
+test('detectLanguageServer recognizes modern config and systems extensions', () => {
+  assert.equal(detectLanguageServer('src/main.zig'), 'rust');
+  assert.equal(detectLanguageServer('infra/main.tf'), 'toml');
+  assert.equal(detectLanguageServer('api/user.proto'), 'toml');
+  assert.equal(detectLanguageServer('scripts/run.ps1'), 'shell');
+  assert.equal(detectLanguageServer('scripts/run.fish'), 'shell');
+  assert.equal(detectLanguageServer('Dockerfile.prod'), 'dockerfile');
+  assert.equal(detectLanguageServer('.env.example'), 'plaintext');
+});
+
+test('collectFullTreeViaApi preserves all initial ?recursive=1 nodes when truncated and BFS stops early', async () => {
+  const initialNodes = Array.from({ length: 12000 }, (_, i) => ({
+    path: `src/pkg_${Math.floor(i / 500)}/file_${i}.rs`,
+    type: 'blob',
+    size: 256,
+  }));
+
+  let calls = 0;
+  const fetcher = async (_sha: string, recursive: boolean): Promise<TreeApiResponse> => {
+    calls += 1;
+    if (recursive) {
+      return { tree: initialNodes, truncated: true };
+    }
+    throw new Error('rate limit during BFS');
+  };
+
+  const res = await collectFullTreeViaApi(fetcher, 'main', '', 12);
+  assert.equal(res.truncated, true);
+  assert.equal(res.nodes.length, 12000);
+  assert.equal(calls, 1, 'Should not waste unauthenticated quota re-walking a 12k-node tree');
 });
