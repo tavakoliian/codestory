@@ -17,7 +17,11 @@ import type {
 } from './types';
 import { TRANSLATIONS } from './i18n/translations';
 import { collectCallTree, detectAllFunctions } from './utils/codeAnalyzer';
-import { buildGroundedContext, rankCandidateFilePaths } from './utils/sourceRetriever';
+import {
+  buildGroundedContext,
+  extractLocalImportCandidates,
+  rankCandidateFilePaths,
+} from './utils/sourceRetriever';
 import { loadPreferences, savePreferences } from './utils/languages';
 import { TopBar } from './components/TopBar';
 import { AppAlertBanner } from './components/AppAlertBanner';
@@ -1016,6 +1020,7 @@ export default function App() {
         let contextFunctions = allFunctions;
 
         if (githubMetaRef.current?.mode === 'lazy') {
+          // Pass 1: IDF + boundary-safe + CamelCase-aware path ranking across all 50k+ paths
           const candidates = rankCandidateFilePaths(trimmed, contextFilesSource, contextFunctions, {
             maxCandidates: 12,
             activeFilePath,
@@ -1029,6 +1034,19 @@ export default function App() {
             if (qaRequestTokenRef.current !== reqToken) return;
             contextFilesSource = fetchRes.updatedFiles;
           }
+
+          // Pass 2: Lightweight 1-hop local import/module expansion (0 GitHub REST quota)
+          const seedLookup = new Set(candidates.slice(0, 4));
+          const seedFiles = contextFilesSource.filter(
+            (f) => seedLookup.has(f.path) && f.isLoaded !== false && f.content.length > 0
+          );
+          const importedExtras = extractLocalImportCandidates(seedFiles, contextFilesSource, 6);
+          if (importedExtras.length > 0) {
+            const extraRes = await loadLazyFiles(importedExtras);
+            if (qaRequestTokenRef.current !== reqToken) return;
+            contextFilesSource = extraRes.updatedFiles;
+          }
+
           contextFunctions = detectAllFunctions(
             contextFilesSource.filter((f) => f.isLoaded !== false && f.content.length > 0)
           );

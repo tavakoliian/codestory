@@ -60,19 +60,43 @@ export function FileExplorer({
     if (!trimmedQuery) {
       return { files, directories, totalMatches: files.length, capped: false };
     }
-    const matchedFiles: CodeFile[] = [];
+    const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
+    const exactNameMatches: CodeFile[] = [];
+    const nameMatches: CodeFile[] = [];
+    const pathMatches: CodeFile[] = [];
     let totalMatches = 0;
+
     for (const f of files) {
-      if (f.name.toLowerCase().includes(trimmedQuery) || f.path.toLowerCase().includes(trimmedQuery)) {
-        totalMatches++;
-        if (matchedFiles.length < MAX_SEARCH_RESULTS) {
-          matchedFiles.push(f);
+      const lowerPath = f.path.toLowerCase();
+      let allHit = true;
+      for (let i = 0; i < tokens.length; i++) {
+        if (!lowerPath.includes(tokens[i])) {
+          allHit = false;
+          break;
         }
       }
+      if (!allHit) continue;
+      totalMatches++;
+
+      const lowerName = f.name.toLowerCase();
+      if (lowerName === trimmedQuery || (tokens.length === 1 && lowerName.startsWith(tokens[0]))) {
+        if (exactNameMatches.length < MAX_SEARCH_RESULTS) exactNameMatches.push(f);
+      } else if (tokens.every((t) => lowerName.includes(t))) {
+        if (nameMatches.length < MAX_SEARCH_RESULTS) nameMatches.push(f);
+      } else if (pathMatches.length < MAX_SEARCH_RESULTS) {
+        pathMatches.push(f);
+      }
     }
+
+    const matchedFiles = [...exactNameMatches, ...nameMatches, ...pathMatches].slice(
+      0,
+      MAX_SEARCH_RESULTS
+    );
+
     const matchedDirs: string[] = [];
     for (const d of directories) {
-      if (d.toLowerCase().includes(trimmedQuery)) {
+      const lowerDir = d.toLowerCase();
+      if (tokens.every((t) => lowerDir.includes(t))) {
         if (matchedDirs.length < MAX_SEARCH_RESULTS) {
           matchedDirs.push(d);
         }
