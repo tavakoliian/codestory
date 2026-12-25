@@ -124,6 +124,7 @@ export default function App() {
 
   // Audio / Gemini TTS state
   const [ttsLoading, setTtsLoading] = useState<boolean>(false);
+  const [ttsNoticeDismissed, setTtsNoticeDismissed] = useState<boolean>(false);
   const [ttsSpeaking, setTtsSpeaking] = useState<boolean>(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [appAlert, setAppAlert] = useState<AppAlert | null>(null);
@@ -776,6 +777,7 @@ export default function App() {
       setFocusedLocation(null);
       setErrorMessage(null);
       setTtsError(null);
+      setTtsNoticeDismissed(false);
       setWalkthrough(null);
       setCurrentStepIndex(0);
       setAnalyzingMeta({ fnName: entryFn.name, count: Math.max(0, collected.length - 1) });
@@ -1315,6 +1317,7 @@ export default function App() {
     if (!walkthrough) return;
     ttsQuotaBlockedRef.current = false;
     setTtsError(null);
+    setTtsNoticeDismissed(false);
     setAppAlert((prev) => (prev?.source === 'tts' ? null : prev));
     setStatus('playing');
     setAudioReplayNonce((n) => n + 1);
@@ -1456,6 +1459,9 @@ export default function App() {
             onTriggerFunctionPlay={handleTriggerFunctionPlay}
             onUpdateFileContent={handleUpdateFileContent}
             onRetryLoadFile={(fp) => void fetchSingleLazyFile(fp)}
+            ttsLoading={ttsLoading}
+            ttsNoticeDismissed={ttsNoticeDismissed}
+            onDismissTtsNotice={() => setTtsNoticeDismissed(true)}
           />
 
           <PlaybackControls

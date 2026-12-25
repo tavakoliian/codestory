@@ -39,6 +39,9 @@ interface CodeEditorProps {
   onTriggerFunctionPlay: (fn: DetectedFunction) => void;
   onUpdateFileContent: (filePath: string, content: string) => void;
   onRetryLoadFile?: (filePath: string) => void;
+  ttsLoading?: boolean;
+  ttsNoticeDismissed?: boolean;
+  onDismissTtsNotice?: () => void;
 }
 
 export function CodeEditor({
@@ -59,6 +62,9 @@ export function CodeEditor({
   onTriggerFunctionPlay,
   onUpdateFileContent,
   onRetryLoadFile,
+  ttsLoading = false,
+  ttsNoticeDismissed = false,
+  onDismissTtsNotice,
 }: CodeEditorProps) {
   const isActiveFileUnloaded = Boolean(activeFile && activeFile.isLoaded === false);
   const isLoadingActiveFile = Boolean(activeFile && loadingFilePath === activeFile.path);
@@ -309,6 +315,31 @@ export function CodeEditor({
       )}
 
       {/* Code Viewport */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {ttsLoading && !ttsNoticeDismissed && (
+          <div
+            role="status"
+            aria-live="polite"
+            dir={language === 'fa' ? 'rtl' : 'ltr'}
+            data-testid="tts-generating-popup"
+            className="absolute top-8 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex items-center gap-3 px-4 py-2.5 rounded-lg bg-red-700/95 border border-red-400/75 text-white shadow-xl shadow-red-950/60 backdrop-blur-sm"
+          >
+            <Loader2 className="w-4 h-4 shrink-0 animate-spin text-red-100" />
+            <span className="text-[13px] font-medium leading-5">
+              {t.ttsGeneratingPopup}
+            </span>
+            <button
+              type="button"
+              onClick={() => onDismissTtsNotice?.()}
+              aria-label={t.close}
+              data-testid="tts-generating-popup-close"
+              className="p-1 -me-1 rounded-md text-red-100 hover:text-white hover:bg-red-900/70 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
       {!activeFile ? (
         <div
           dir="auto"
@@ -585,6 +616,7 @@ export function CodeEditor({
           </div>
         </div>
       )}
+      </div>
     </section>
   );
 }

@@ -223,8 +223,6 @@ export function CodeQAPanel({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, loading]);
 
-  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
-
   const transcribeBlob = async (blob: Blob, fallbackMime: string) => {
     const reqId = ++requestIdRef.current;
     if (mountedRef.current) {
@@ -661,19 +659,9 @@ export function CodeQAPanel({
               >
                 <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs text-[#E6EDF3] truncate">
-                      {qaProgress ? t.qaStages[qaProgress.stage] : t.qaThinking}
-                    </p>
-                    {progressFiles.length > 0 && (
-                      <span
-                        dir="ltr"
-                        className="text-[10px] code-font tabular-nums text-sky-400/90 shrink-0"
-                      >
-                        {Math.min(activeFileTicker + 1, progressFiles.length)}/{progressFiles.length}
-                      </span>
-                    )}
-                  </div>
+                  <p className="text-xs text-[#E6EDF3] truncate">
+                    {qaProgress ? t.qaStages[qaProgress.stage] : t.qaThinking}
+                  </p>
                   {progressFiles.length > 0 && (
                     <p
                       key={`${progressFiles[activeFileTicker % progressFiles.length]}-${activeFileTicker}`}
@@ -817,15 +805,8 @@ export function CodeQAPanel({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 text-[10px] text-[#6E7D91]">
-          <span className="truncate">
-            {lastAssistantMsg?.analyzedFilesCount
-              ? t.qaCheckedFiles(lastAssistantMsg.analyzedFilesCount, totalFilesCount)
-              : hasWorkspaceFiles
-              ? `${totalFilesCount} ${language === 'fa' ? 'فایل در پروژه' : 'files loaded'}`
-              : ''}
-          </span>
-          {messages.length > 0 && (
+        {messages.length > 0 && (
+          <div className="flex items-center justify-end gap-2 text-[10px] text-[#6E7D91]">
             <button
               type="button"
               onClick={onClear}
@@ -834,8 +815,8 @@ export function CodeQAPanel({
               <Trash2 className="w-3 h-3" />
               <span>{t.qaClearChat}</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </form>
     </div>
   );

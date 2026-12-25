@@ -52,6 +52,7 @@ export interface Translations {
   speed: string;
   voiceLabel: string;
   ttsLoading: string;
+  ttsGeneratingPopup: string;
   ttsSpeaking: string;
   ttsError: string;
   retryAudio: string;
@@ -193,7 +194,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     unmute: 'وصل صدا',
     speed: 'سرعت',
     voiceLabel: 'گوینده',
-    ttsLoading: 'در حال آماده‌سازی صدا...',
+    ttsLoading: 'در حال ساخت توضیح صوتی...',
+    ttsGeneratingPopup: 'در حال ساخت توضیح صوتی...',
     ttsSpeaking: 'در حال توضیح...',
     ttsError: 'پخش صوتی این خط ناموفق بود.',
     retryAudio: 'تلاش مجدد صدا',
@@ -356,7 +358,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     unmute: 'Unmute',
     speed: 'Speed',
     voiceLabel: 'Voice',
-    ttsLoading: 'Synthesizing voice...',
+    ttsLoading: 'Generating voice explanation...',
+    ttsGeneratingPopup: 'Generating voice explanation...',
     ttsSpeaking: 'Speaking...',
     ttsError: 'Voice playback failed for this step.',
     retryAudio: 'Retry audio',
