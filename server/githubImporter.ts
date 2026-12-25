@@ -1,4 +1,12 @@
 import zlib from 'zlib';
+import {
+  computeExactPercent,
+  parseSafeContentLength,
+  type GitHubImportProgress,
+  type GitHubImportStage,
+} from '../src/utils/importProgress.ts';
+
+export type { GitHubImportProgress, GitHubImportStage };
 
 export interface ParsedGitHubRepo {
   owner: string;
@@ -582,6 +590,7 @@ export function extractRepositoryFromTarEntries(
     subPath?: string;
     stripRootWrapper?: boolean;
     limits?: Partial<typeof DEFAULT_IMPORT_LIMITS>;
+    onProgress?: (progress: { completed: number; total: number }) => void;
   } = {}
 ): {
   files: ImportedCodeFile[];
@@ -589,6 +598,9 @@ export function extractRepositoryFromTarEntries(
   stats: GitHubImportStats;
 } {
   const limits = { ...DEFAULT_IMPORT_LIMITS, ...options.limits };
+  const totalEntries = entries.length;
+  const progressStep = Math.max(50, Math.floor(totalEntries / 12));
+  let processedEntries = 0;
   const stripRoot = options.stripRootWrapper !== false;
   const subPath = options.subPath ? sanitizeRepoPath(options.subPath) || '' : '';
 
@@ -618,6 +630,13 @@ export function extractRepositoryFromTarEntries(
   };
 
   for (const entry of entries) {
+    processedEntries += 1;
+    if (
+      options.onProgress &&
+      (processedEntries === totalEntries || processedEntries % progressStep === 0)
+    ) {
+      options.onProgress({ completed: processedEntries, total: totalEntries });
+    }
     let rawPath = entry.path.replace(/\/+$/, '');
     if (stripRoot) {
       const slashIdx = rawPath.indexOf('/');
@@ -738,7 +757,8 @@ export async function collectFullTreeViaApi(
   rootTreeFetcher: (shaOrRef: string, recursive: boolean) => Promise<TreeApiResponse>,
   ref: string,
   subPath: string,
-  maxRequests: number = DEFAULT_IMPORT_LIMITS.maxTreeApiRequests
+  maxRequests: number = DEFAULT_IMPORT_LIMITS.maxTreeApiRequests,
+  onBfsProgress?: (collectedNodes: number) => void
 ): Promise<{ nodes: TreeApiNode[]; truncated: boolean }> {
   let requests = 0;
   let truncated = false;
@@ -833,6 +853,7 @@ export async function collectFullTreeViaApi(
         collectedMap.set(`blob:${normalized}`, { ...child, path: normalized });
       }
     }
+    onBfsProgress?.(collectedMap.size);
   }
 
   return {
@@ -848,7 +869,8 @@ export async function collectFullTreeViaApi(
 export async function resolveSubtreeSha(
   treeFetcher: (shaOrRef: string, recursive: boolean) => Promise<TreeApiResponse>,
   ref: string,
-  subPath: string
+  subPath: string,
+  onSegmentProgress?: (completed: number, total: number) => void
 ): Promise<string | null> {
   const segments = subPath
     .split('/')
@@ -857,7 +879,9 @@ export async function resolveSubtreeSha(
   if (segments.length === 0) return ref;
 
   let currentSha = ref;
-  for (const seg of segments) {
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    onSegmentProgress?.(i, segments.length);
     const resp = await treeFetcher(currentSha, false);
     const children = Array.isArray(resp.tree) ? resp.tree : [];
     const match = children.find((c) => c.type === 'tree' && c.path === seg && c.sha);
@@ -865,6 +889,7 @@ export async function resolveSubtreeSha(
       return null;
     }
     currentSha = match.sha;
+    onSegmentProgress?.(i + 1, segments.length);
   }
   return currentSha;
 }
@@ -880,6 +905,7 @@ export function buildLazyIndexFromTreeNodes(
     maxLazyFiles?: number;
     maxLazyDirectories?: number;
     maxFileBytes?: number;
+    onProgress?: (progress: { completed: number; total: number }) => void;
   } = {}
 ): {
   lazyFiles: LazyFileTuple[];
@@ -889,6 +915,9 @@ export function buildLazyIndexFromTreeNodes(
   const maxLazyFiles = limits.maxLazyFiles ?? DEFAULT_IMPORT_LIMITS.maxLazyFiles;
   const maxLazyDirectories = limits.maxLazyDirectories ?? DEFAULT_IMPORT_LIMITS.maxLazyDirectories;
   const maxFileBytes = limits.maxFileBytes ?? DEFAULT_IMPORT_LIMITS.maxFileBytes;
+  const totalNodes = nodes.length;
+  const nodeProgressStep = Math.max(500, Math.floor(totalNodes / 10));
+  let processedNodes = 0;
 
   const directorySet = new Set<string>();
   const seenFiles = new Set<string>();
@@ -914,6 +943,13 @@ export function buildLazyIndexFromTreeNodes(
   };
 
   for (const node of nodes) {
+    processedNodes += 1;
+    if (
+      limits.onProgress &&
+      (processedNodes === totalNodes || processedNodes % nodeProgressStep === 0)
+    ) {
+      limits.onProgress({ completed: processedNodes, total: totalNodes });
+    }
     const sanitized = sanitizeRepoPath(node.path);
     if (!sanitized) continue;
 
@@ -999,6 +1035,7 @@ async function safeGitHubFetch(
   init: {
     headers?: Record<string, string>;
     timeoutMs?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
   let currentUrl = initialUrl;
@@ -1009,10 +1046,15 @@ async function safeGitHubFetch(
       throw new GitHubImportError(400, 'آدرس مقصد گیت‌هاب مجاز نیست.');
     }
 
+    const timeoutSignal = AbortSignal.timeout(init.timeoutMs ?? 20000);
+    const signal = init.signal
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
+
     const resp = await fetch(currentUrl, {
       headers: init.headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(init.timeoutMs ?? 20000),
+      signal,
     });
 
     if (resp.status >= 300 && resp.status < 400) {
@@ -1032,12 +1074,14 @@ async function safeGitHubFetch(
 
 async function readStreamWithLimit(
   body: ReadableStream<Uint8Array> | null,
-  maxBytes: number
+  maxBytes: number,
+  onProgress?: (receivedBytes: number) => void
 ): Promise<Buffer> {
   if (!body) return Buffer.alloc(0);
   const reader = body.getReader();
   const chunks: Buffer[] = [];
   let total = 0;
+  let lastEmitAt = 0;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -1052,9 +1096,64 @@ async function readStreamWithLimit(
       );
     }
     chunks.push(Buffer.from(value));
+    if (onProgress) {
+      const now = Date.now();
+      if (now - lastEmitAt >= 120) {
+        lastEmitAt = now;
+        onProgress(total);
+      }
+    }
   }
 
+  onProgress?.(total);
   return Buffer.concat(chunks, total);
+}
+
+async function readJsonStreamWithProgress<T>(
+  resp: Response,
+  maxBytes: number,
+  onByteProgress?: (receivedBytes: number, totalBytes: number | null) => void
+): Promise<T> {
+  const safeTotal = parseSafeContentLength(
+    resp.headers.get('content-length'),
+    resp.headers.get('content-encoding')
+  );
+  onByteProgress?.(0, safeTotal);
+
+  if (!resp.body) {
+    return (await resp.json()) as T;
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let lastEmitAt = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new GitHubImportError(
+        413,
+        'ساختار درختی مخزن بیش از سقف مجاز است.'
+      );
+    }
+    chunks.push(Buffer.from(value));
+    if (onByteProgress) {
+      const now = Date.now();
+      if (now - lastEmitAt >= 100) {
+        lastEmitAt = now;
+        onByteProgress(total, safeTotal);
+      }
+    }
+  }
+
+  onByteProgress?.(total, safeTotal);
+  const text = Buffer.concat(chunks, total).toString('utf8');
+  return JSON.parse(text) as T;
 }
 
 function gunzipWithLimit(compressed: Buffer, maxUncompressedBytes: number): Promise<Buffer> {
@@ -1213,11 +1312,19 @@ async function fetchTarballBuffer(
   owner: string,
   repo: string,
   ref: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  options: {
+    signal?: AbortSignal;
+    onByteProgress?: (receivedBytes: number, totalBytes: number | null) => void;
+  } = {}
 ): Promise<Buffer> {
   const encodedRef = encodePathSegments(ref);
   const url = `https://codeload.github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tar.gz/${encodedRef}`;
-  const resp = await safeGitHubFetch(url, { headers, timeoutMs: 30000 });
+  const resp = await safeGitHubFetch(url, {
+    headers,
+    timeoutMs: 30000,
+    signal: options.signal,
+  });
 
   if (resp.status === 404) {
     throw new GitHubImportError(404, 'مخزن یا شاخه گیت‌هاب پیدا نشد یا عمومی نیست.');
@@ -1232,7 +1339,19 @@ async function fetchTarballBuffer(
     throw new GitHubImportError(502, `دانلود آرشیو شاخه ${ref} از گیت‌هاب ناموفق بود.`);
   }
 
-  return readStreamWithLimit(resp.body, DEFAULT_IMPORT_LIMITS.maxCompressedBytes);
+  const safeTotal = parseSafeContentLength(
+    resp.headers.get('content-length'),
+    resp.headers.get('content-encoding')
+  );
+  options.onByteProgress?.(0, safeTotal);
+
+  return readStreamWithLimit(
+    resp.body,
+    DEFAULT_IMPORT_LIMITS.maxCompressedBytes,
+    options.onByteProgress
+      ? (received) => options.onByteProgress?.(received, safeTotal)
+      : undefined
+  );
 }
 
 function buildGitHubHeaders(): Record<string, string> {
@@ -1353,7 +1472,13 @@ export async function fetchGitHubFilesBatch(params: {
   return { files, errors };
 }
 
-export async function importGitHubRepository(rawUrl: string): Promise<GitHubImportResult> {
+export async function importGitHubRepository(
+  rawUrl: string,
+  options: {
+    onProgress?: (progress: GitHubImportProgress) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<GitHubImportResult> {
   const parsed = parseGitHubUrl(rawUrl);
   if (!parsed) {
     throw new GitHubImportError(
@@ -1361,6 +1486,28 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       'لطفاً یک لینک معتبر مخزن عمومی گیت‌هاب مانند https://github.com/owner/repo وارد کنید.'
     );
   }
+
+  const startedAt = Date.now();
+  const emitProgress = (
+    stage: GitHubImportStage,
+    extra: Partial<Omit<GitHubImportProgress, 'stage' | 'elapsedMs'>> = {}
+  ) => {
+    if (!options.onProgress) return;
+    const percent =
+      extra.percent !== undefined ? extra.percent : null;
+    options.onProgress({
+      stage,
+      percent,
+      percentExact: extra.percentExact ?? (percent !== null),
+      receivedBytes: extra.receivedBytes,
+      totalBytes: extra.totalBytes,
+      completedItems: extra.completedItems,
+      totalItems: extra.totalItems,
+      elapsedMs: Date.now() - startedAt,
+    });
+  };
+
+  emitProgress('resolving_repo', { percent: null, percentExact: false });
 
   const headers = buildGitHubHeaders();
 
@@ -1373,7 +1520,7 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
   try {
     const repoMetaResp = await safeGitHubFetch(
       `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
-      { headers, timeoutMs: 12000 }
+      { headers, timeoutMs: 12000, signal: options.signal }
     );
     if (repoMetaResp.status === 404) {
       throw new GitHubImportError(404, 'مخزن گیت‌هاب پیدا نشد یا عمومی نیست.');
@@ -1427,7 +1574,11 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
   ): Promise<TreeApiResponse> => {
     const encoded = encodePathSegments(shaOrRef);
     const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encoded}${recursive ? '?recursive=1' : ''}`;
-    const resp = await safeGitHubFetch(url, { headers, timeoutMs: 25000 });
+    const resp = await safeGitHubFetch(url, {
+      headers,
+      timeoutMs: 25000,
+      signal: options.signal,
+    });
     if (resp.status === 404) {
       throw new GitHubImportError(404, 'شاخه یا مسیر انتخاب‌شده در گیت‌هاب پیدا نشد.');
     }
@@ -1441,6 +1592,21 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       throw new GitHubImportError(
         502,
         `دریافت ساختار درختی شاخه ${shaOrRef} از گیت‌هاب ناموفق بود.`
+      );
+    }
+    if (recursive) {
+      return readJsonStreamWithProgress<TreeApiResponse>(
+        resp,
+        80 * 1024 * 1024,
+        (receivedBytes, totalBytes) => {
+          const pct = totalBytes ? computeExactPercent(receivedBytes, totalBytes) : null;
+          emitProgress('downloading_tree', {
+            percent: pct,
+            percentExact: pct !== null,
+            receivedBytes,
+            totalBytes: totalBytes ?? undefined,
+          });
+        }
       );
     }
     return (await resp.json()) as TreeApiResponse;
@@ -1457,7 +1623,19 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
 
     if (targetSubPath) {
       // Walk ONLY the subpath segments (2-4 API calls even on a 1GB monorepo!)
-      const subTreeSha = await resolveSubtreeSha(rootTreeFetcher, targetRef, targetSubPath);
+      const subTreeSha = await resolveSubtreeSha(
+        rootTreeFetcher,
+        targetRef,
+        targetSubPath,
+        (completed, total) => {
+          emitProgress('resolving_subpath', {
+            percent: computeExactPercent(completed, total),
+            percentExact: true,
+            completedItems: completed,
+            totalItems: total,
+          });
+        }
+      );
       if (!subTreeSha) {
         throw new GitHubImportError(404, 'مسیر یا زیرپوشه انتخاب‌شده در این مخزن پیدا نشد.');
       }
@@ -1465,7 +1643,14 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
         rootTreeFetcher,
         subTreeSha,
         '',
-        bfsRequestBudget
+        bfsRequestBudget,
+        (collectedNodes) => {
+          emitProgress('scanning_subtrees', {
+            percent: null,
+            percentExact: false,
+            completedItems: collectedNodes,
+          });
+        }
       );
       treeTruncated = subResult.truncated;
       nodes = subResult.nodes.map((n) => ({
@@ -1479,13 +1664,35 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
         rootTreeFetcher,
         targetRef,
         '',
-        bfsRequestBudget
+        bfsRequestBudget,
+        (collectedNodes) => {
+          emitProgress('scanning_subtrees', {
+            percent: null,
+            percentExact: false,
+            completedItems: collectedNodes,
+          });
+        }
       );
       nodes = fullResult.nodes;
       treeTruncated = fullResult.truncated;
     }
 
-    const lazyIndex = buildLazyIndexFromTreeNodes(nodes, targetSubPath, treeTruncated);
+    emitProgress('indexing_files', {
+      percent: 0,
+      percentExact: true,
+      completedItems: 0,
+      totalItems: nodes.length,
+    });
+    const lazyIndex = buildLazyIndexFromTreeNodes(nodes, targetSubPath, treeTruncated, {
+      onProgress: ({ completed, total }) => {
+        emitProgress('indexing_files', {
+          percent: computeExactPercent(completed, total),
+          percentExact: true,
+          completedItems: completed,
+          totalItems: total,
+        });
+      },
+    });
     if (lazyIndex.lazyFiles.length === 0 && lazyIndex.directories.length === 0) {
       throw new GitHubImportError(
         400,
@@ -1509,7 +1716,14 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       let skippedFailed = 0;
       let truncated = lazyIndex.stats.truncated;
 
-      for (let i = 0; i < lazyIndex.lazyFiles.length; i += batchSize) {
+      const totalToDownload = lazyIndex.lazyFiles.length;
+      emitProgress('downloading_files', {
+        percent: 0,
+        percentExact: true,
+        completedItems: 0,
+        totalItems: totalToDownload,
+      });
+      for (let i = 0; i < totalToDownload; i += batchSize) {
         const batch = lazyIndex.lazyFiles.slice(i, i + batchSize);
         const results = await Promise.all(
           batch.map(async ([relPath, lang]) => {
@@ -1552,6 +1766,14 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
             content: item.content,
           });
         }
+
+        const doneCount = Math.min(totalToDownload, i + batch.length);
+        emitProgress('downloading_files', {
+          percent: computeExactPercent(doneCount, totalToDownload),
+          percentExact: true,
+          completedItems: doneCount,
+          totalItems: totalToDownload,
+        });
       }
 
       files.sort((a, b) => a.path.localeCompare(b.path));
@@ -1632,7 +1854,19 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
           parsed.owner,
           parsed.repo,
           candidate.ref,
-          headers
+          headers,
+          {
+            signal: options.signal,
+            onByteProgress: (receivedBytes, totalBytes) => {
+              const pct = totalBytes ? computeExactPercent(receivedBytes, totalBytes) : null;
+              emitProgress('downloading_tarball', {
+                percent: pct,
+                percentExact: pct !== null,
+                receivedBytes,
+                totalBytes: totalBytes ?? undefined,
+              });
+            },
+          }
         );
         resolvedRef = candidate.ref;
         resolvedSubPath = candidate.subPath;
@@ -1650,14 +1884,29 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       throw lastTarErr ?? new GitHubImportError(404, 'مخزن یا شاخه گیت‌هاب پیدا نشد یا عمومی نیست.');
     }
 
+    emitProgress('extracting_tarball', { percent: null, percentExact: false });
     const tarBuffer = await gunzipWithLimit(
       compressed,
       DEFAULT_IMPORT_LIMITS.maxUncompressedTarBytes
     );
     const entries = parseTarEntries(tarBuffer);
+    emitProgress('extracting_tarball', {
+      percent: 0,
+      percentExact: true,
+      completedItems: 0,
+      totalItems: entries.length,
+    });
     const extracted = extractRepositoryFromTarEntries(entries, {
       subPath: resolvedSubPath,
       stripRootWrapper: true,
+      onProgress: ({ completed, total }) => {
+        emitProgress('extracting_tarball', {
+          percent: computeExactPercent(completed, total),
+          percentExact: true,
+          completedItems: completed,
+          totalItems: total,
+        });
+      },
     });
 
     // If a repo fits inside the tarball cap but contains >2,500 files (e.g., dense monorepo),
@@ -1742,7 +1991,14 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
       rootTreeFetcher,
       ref,
       subPath,
-      bfsRequestBudget
+      bfsRequestBudget,
+      (collectedNodes) => {
+        emitProgress('scanning_subtrees', {
+          percent: null,
+          percentExact: false,
+          completedItems: collectedNodes,
+        });
+      }
     );
 
     const directorySet = new Set<string>();
@@ -1800,7 +2056,17 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
     const encodedRef = encodePathSegments(ref);
     const batchSize = 12;
 
-    for (let i = 0; i < candidateFiles.length; i += batchSize) {
+    const totalFallbackFiles = candidateFiles.length;
+    if (totalFallbackFiles > 0) {
+      emitProgress('downloading_files', {
+        percent: 0,
+        percentExact: true,
+        completedItems: 0,
+        totalItems: totalFallbackFiles,
+      });
+    }
+
+    for (let i = 0; i < totalFallbackFiles; i += batchSize) {
       const batch = candidateFiles.slice(i, i + batchSize);
       const results = await Promise.all(
         batch.map(async (node) => {
@@ -1843,6 +2109,14 @@ export async function importGitHubRepository(rawUrl: string): Promise<GitHubImpo
           content: item.content,
         });
       }
+
+      const doneFallback = Math.min(totalFallbackFiles, i + batch.length);
+      emitProgress('downloading_files', {
+        percent: computeExactPercent(doneFallback, totalFallbackFiles),
+        percentExact: true,
+        completedItems: doneFallback,
+        totalItems: totalFallbackFiles,
+      });
     }
 
     if (files.length === 0 && directorySet.size === 0) {

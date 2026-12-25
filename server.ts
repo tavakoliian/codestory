@@ -369,19 +369,93 @@ app.post(
 
 app.use(express.json({ limit: '2mb' }));
 
-// Route 1: Exhaustive recursive public GitHub repository importer
+// Route 1: Exhaustive recursive public GitHub repository importer (supports NDJSON progress stream)
 app.post('/api/github/import', async (req: Request, res: Response) => {
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+  const wantStream = req.body?.stream === true;
+
+  if (!wantStream) {
+    try {
+      const result = await importGitHubRepository(rawUrl);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof GitHubImportError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      const apiErr = extractGeminiError(err, 'fa');
+      sendErrorResponse(res, apiErr);
+    }
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      abortController.abort();
+    }
+  });
+
+  const emitLine = (payload: Record<string, unknown>) => {
+    if (clientClosed || res.writableEnded) return;
+    res.write(`${JSON.stringify(payload)}\n`);
+  };
+
   try {
-    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
-    const result = await importGitHubRepository(rawUrl);
-    res.json(result);
+    const result = await importGitHubRepository(rawUrl, {
+      signal: abortController.signal,
+      onProgress: (progress) => {
+        emitLine({ type: 'progress', ...progress });
+      },
+    });
+
+    if (clientClosed || res.writableEnded) return;
+
+    const resultJson = JSON.stringify(result);
+    const totalBytes = Buffer.byteLength(resultJson, 'utf8');
+    emitLine({ type: 'result_start', totalBytes });
+
+    // Write the result JSON in slices so the client renders smooth exact byte-transfer progress
+    const resultBuffer = Buffer.from(`{"type":"result","data":${resultJson}}\n`, 'utf8');
+    const chunkSize = 128 * 1024;
+    for (let offset = 0; offset < resultBuffer.length; offset += chunkSize) {
+      if (clientClosed || res.writableEnded) return;
+      const slice = resultBuffer.subarray(offset, Math.min(resultBuffer.length, offset + chunkSize));
+      const canContinue = res.write(slice);
+      if (!canContinue) {
+        await new Promise<void>((resolve) => {
+          const onDone = () => {
+            res.off('drain', onDone);
+            res.off('close', onDone);
+            resolve();
+          };
+          res.once('drain', onDone);
+          res.once('close', onDone);
+        });
+      }
+    }
+
+    if (!clientClosed && !res.writableEnded) {
+      res.end();
+    }
   } catch (err) {
+    if (clientClosed || res.writableEnded) return;
     if (err instanceof GitHubImportError) {
-      res.status(err.status).json({ error: err.message });
+      emitLine({ type: 'error', status: err.status, error: err.message });
+      res.end();
       return;
     }
     const apiErr = extractGeminiError(err, 'fa');
-    sendErrorResponse(res, apiErr);
+    emitLine({ type: 'error', status: apiErr.status, error: apiErr.message });
+    res.end();
   }
 });
 
