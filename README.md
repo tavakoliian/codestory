@@ -1,5 +1,20 @@
 # CodeStory Studio
 
+> [!CAUTION]
+> **Required Environment Setup — Read Before Running!**
+>
+> You **must** configure both of the following environment variables in your `.env` file (or your hosting provider's Secrets / Environment Variables) before using CodeStory Studio:
+>
+> ```env
+> GEMINI_API_KEY=your_gemini_api_key_here
+> GITHUB_TOKEN=your_github_personal_access_token_here
+> ```
+>
+> - **`GEMINI_API_KEY`** *(Required)* — Powers line-by-line code walkthroughs, **Ask Code** Q&A, and voice narration.
+> - **`GITHUB_TOKEN`** *(Strongly Required for GitHub Imports)* — Without a token, GitHub strictly limits unauthenticated requests to **60 requests/hour per shared IP**, which quickly triggers rate-limit errors when importing repositories. Create a free, read-only **Fine-grained Personal Access Token** (`Public repositories` access only) in GitHub **Settings → Developer settings → Personal access tokens** to increase the limit to **5,000 requests/hour**.
+>
+> *Both keys are read strictly on the server and are never exposed to the browser.*
+
 CodeStory Studio is a dark, VS Code-style interactive web IDE that helps developers read, understand, and explore unfamiliar codebases without compiling or running them locally.
 
 Import any public GitHub repository (or upload local folders/files), click **Play** on any function to hear a patient, line-by-line voice walkthrough with animated call flow tracing, or switch to **Ask Code** to query the repository strictly from its source code with clickable file and line references.
@@ -69,11 +84,11 @@ Create a `.env` file in the project root (or configure secrets in your hosting e
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
-GITHUB_TOKEN=optional_github_token_for_higher_rate_limits
+GITHUB_TOKEN=your_github_personal_access_token_here
 PORT=4000
 ```
 
-> **Security note:** `GEMINI_API_KEY` and optional `GITHUB_TOKEN` are read strictly on the server and are never exposed to or entered through the browser UI.
+> **Security note:** `GEMINI_API_KEY` and `GITHUB_TOKEN` are read strictly on the server and are never exposed to or entered through the browser UI.
 
 ### 3. Run in Development
 ```bash
